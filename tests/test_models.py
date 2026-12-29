@@ -39,7 +39,7 @@ def test_model_scales_and_gradients(shape, scales, expected):
     assert all(p.grad.isfinite().all() for p in model.parameters())
 
 
-def test_official_uses_reciprocal_height_first():
+def test_arbrcan_uses_reciprocal_height_first():
     """Preserve the original checkpoint's scale convention and RGB affine transforms."""
     model = ArbRCAN(channels=8, reduce_channels=2, num_rcab=1, num_rg=1).eval()
     seen = []

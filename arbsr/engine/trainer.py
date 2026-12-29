@@ -260,7 +260,7 @@ def train(
     Args:
         config: Built-in recipe, YAML path or validated configuration.
         device: Automatic selection, CPU or a CUDA device.
-        initial_weights: Official checkpoint or model export for a new run.
+        initial_weights: Pretrained weights or model export for a new run.
         resume: Complete last.pt snapshot from an interrupted run.
 
     Returns:

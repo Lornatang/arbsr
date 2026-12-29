@@ -11,7 +11,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
+import hashlib
 import io
+from pathlib import Path
 
 import pytest
 import torch
@@ -40,7 +42,7 @@ def test_interrupted_checkpoint_preserves_last(tmp_path, monkeypatch):
 
 def test_unverified_weights_are_never_loaded(tmp_path, monkeypatch):
     """Check the exact bytes before allowing pickle deserialization."""
-    path = tmp_path / "model_150.pt"
+    path = tmp_path / "arbrcan.pt"
     path.write_bytes(b"invalid")
     monkeypatch.setattr(torch, "load", lambda *args, **kwargs: pytest.fail("unexpected load"))
     with pytest.raises(ValueError, match="SHA-256"):
@@ -52,12 +54,12 @@ def test_download_rejects_corruption(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(files, "urlopen", lambda *args, **kwargs: io.BytesIO(b"bad download"))
     with pytest.raises(ValueError, match="SHA-256"):
-        files.download_weights()
+        files.download_weights("arbrcan")
     assert not files.WEIGHTS.exists()
     files.WEIGHTS.parent.mkdir(parents=True, exist_ok=True)
     files.WEIGHTS.write_bytes(b"existing")
     with pytest.raises(ValueError, match="SHA-256"):
-        files.download_weights()
+        files.download_weights("arbrcan")
     assert files.WEIGHTS.read_bytes() == b"existing"
 
 
@@ -70,3 +72,21 @@ def test_rejects_incompatible_archives(tmp_path, payload):
         load_model(path, torch.device("cpu"))
     with pytest.raises(ValueError, match="Expected"):
         read_checkpoint(path)
+
+
+def test_download_model_name_and_reuse(tmp_path, monkeypatch, capsys):
+    """Use the recipe name for the CLI, verified cache and prediction default."""
+    from arbsr.cli import main
+
+    monkeypatch.chdir(tmp_path)
+    payload = b"model"
+    monkeypatch.setattr(files, "SHA256", hashlib.sha256(payload).hexdigest())
+    monkeypatch.setattr(files, "urlopen", lambda *args, **kwargs: io.BytesIO(payload))
+    main(["download", "arbrcan"])
+    expected = Path("results", "pretrained_models", "arbrcan.pt")
+    assert Path(capsys.readouterr().out.strip()) == expected
+    assert expected.read_bytes() == payload
+    monkeypatch.setattr(files, "urlopen", lambda *args, **kwargs: pytest.fail("unexpected download"))
+    assert files.download_weights("arbrcan") == expected
+    with pytest.raises(ValueError, match="Unknown model"):
+        files.download_weights("unknown")

@@ -19,10 +19,11 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.request import urlopen
 
-from arbsr.config import WEIGHTS
+from arbsr.config import PRETRAINED_DIR
 
 MODEL_URL = "https://raw.githubusercontent.com/SYSU-SAIL/ArbSR/e4f3000d839274c4267a53cf24120d61dae8104d/experiment/ArbRCAN/model/model_150.pt"
-SHA256, _ = files("arbsr").joinpath("SHA256SUMS").read_text(encoding="utf-8").split()
+SHA256, FILENAME = files("arbsr").joinpath("SHA256SUMS").read_text(encoding="utf-8").split()
+WEIGHTS = PRETRAINED_DIR / FILENAME
 
 
 @contextmanager
@@ -39,13 +40,15 @@ def stage_output_file(path: Path) -> Iterator[Path]:
 
 
 def verify_weights(payload: bytes) -> None:
-    """Reject any bytes other than the pinned SYSU-SAIL checkpoint."""
+    """Reject any bytes other than the pinned ArbRCAN checkpoint."""
     if hashlib.sha256(payload).hexdigest() != SHA256:
         raise ValueError(f"SHA-256 mismatch for {WEIGHTS.name}")
 
 
-def download_weights() -> Path:
-    """Fetch the official weights or reuse a verified local copy."""
+def download_weights(model: str) -> Path:
+    """Fetch pretrained weights or reuse a verified local copy."""
+    if model != WEIGHTS.stem:
+        raise ValueError(f"Unknown model: {model}")
     if WEIGHTS.is_file():
         verify_weights(WEIGHTS.read_bytes())
         return WEIGHTS

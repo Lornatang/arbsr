@@ -95,13 +95,13 @@ The target epoch must exceed the saved epoch. Model dimensions, training setting
 contents must match. The logging interval may change. A failed validation leaves existing artifacts intact.
 
 To start with new optimizer and sampling state, supply `--initial-weights` instead of `--resume`.
-The official `model_150.pt` requires the default model dimensions. The loader checks its SHA-256
+The `arbrcan.pt` checkpoint requires the default model dimensions. The loader checks its SHA-256
 before deserializing the original archive. Training exports use PyTorch's weights-only loader.
 
 ## Evaluation protocol
 
 To reproduce the Set14 3× row, save this file as `set14-x3.yaml` and run
-`arbsr evaluate --config set14-x3.yaml` after `arbsr download`.
+`arbsr evaluate --config set14-x3.yaml` after `arbsr download arbrcan`.
 
 ```yaml
 data:

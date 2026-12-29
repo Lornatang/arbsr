@@ -48,7 +48,7 @@ The [CLI](arbsr/cli.py) parses arguments and calls the same Python API used by l
 | `arbsr/models/networks.py` | ArbRCAN, residual attention groups and scale-aware layers |
 | `arbsr/metrics/quality.py` | PSNR and SSIM |
 | `arbsr/engine/` | Training, evaluation, prediction, device selection and experiment records |
-| `arbsr/utils/checkpoint.py` | Official weights, model exports and resumable training state |
+| `arbsr/utils/checkpoint.py` | Pretrained weights, model exports and resumable training state |
 | `arbsr/utils/files.py` | Atomic file writes, downloads and checksum verification |
 | `arbsr/utils/image.py` | OpenCV conversion, augmentation, cropping and image writes |
 
@@ -69,7 +69,7 @@ Limit Python lines to 150 characters. Add behavioral tests alongside changes.
 
 ## Model releases
 
-The [release workflow](.github/workflows/release-tests.yml) checks the pinned official model on CPU.
-It compares two README images within one 8-bit level and checks selected FP32 values from the authors' implementation.
+The [release workflow](.github/workflows/release-tests.yml) checks the pretrained model on CPU.
+It compares two README images within one 8-bit level and checks selected FP32 values from a reference run.
 To run it locally, set `ARBSR_RELEASE_TESTS=1` and execute `uv run --no-sync python -m pytest -q tests/test_release.py`.
 The first run downloads the weights if needed.

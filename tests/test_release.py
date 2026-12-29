@@ -22,21 +22,21 @@ import torch
 from arbsr import Predictor
 from arbsr.utils.files import download_weights
 
-pytestmark = pytest.mark.skipif(os.getenv("ARBSR_RELEASE_TESTS") != "1", reason="Set ARBSR_RELEASE_TESTS=1 to fetch official weights")
+pytestmark = pytest.mark.skipif(os.getenv("ARBSR_RELEASE_TESTS") != "1", reason="Set ARBSR_RELEASE_TESTS=1 to fetch pretrained weights")
 
 
 @pytest.mark.parametrize("width, height, name", [(4, 4, "sr_119082.png"), (2.5, 3, "sr_119082_w2.5_h3.png")])
-def test_official_examples(width, height, name):
-    """Reproduce each README output with the official weights on CPU."""
-    predictor = Predictor(download_weights(), device="cpu", width=width, height=height)
+def test_arbrcan_examples(width, height, name):
+    """Reproduce each README output with pretrained weights on CPU."""
+    predictor = Predictor(download_weights("arbrcan"), device="cpu", width=width, height=height)
     actual = predictor(Path("assets/119082.png"))
     expected = cv2.imread(f"assets/{name}")
     np.testing.assert_allclose(actual, expected, atol=1, rtol=0)
 
 
-def test_official_matches_upstream():
+def test_arbrcan_matches_upstream():
     """Compare probes from SYSU-SAIL e4f3000 with PyTorch 1.1 grid alignment."""
-    model = Predictor(download_weights(), device="cpu").model
+    model = Predictor(download_weights("arbrcan"), device="cpu").model
     assert len(model.state_dict()) == 1970
     x = torch.arange(3 * 16 * 18).view(1, 3, 16, 18).float().remainder(251) / 255
     with torch.inference_mode():

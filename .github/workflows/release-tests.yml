@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   release:
-    name: Verify official ArbRCAN weights
+    name: Verify ArbRCAN weights
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:

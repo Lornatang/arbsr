@@ -21,9 +21,9 @@ from typing import Any
 import numpy as np
 import torch
 
-from arbsr.config import WEIGHTS, ModelConfig, load_config
+from arbsr.config import ModelConfig, load_config
 from arbsr.models.networks import ArbRCAN
-from arbsr.utils.files import stage_output_file, verify_weights
+from arbsr.utils.files import WEIGHTS, stage_output_file, verify_weights
 
 TRAINING_KIND = "arbsr.training.v2"
 MODEL_KIND = "arbsr.model.v2"
@@ -64,7 +64,7 @@ def read_checkpoint(path: str | Path, kind: str = TRAINING_KIND) -> dict[str, An
 
 
 def load_model(path: str | Path, device: torch.device, expected: ModelConfig | None = None) -> ArbRCAN:
-    """Load the official state dict directly or reconstruct a trained model export."""
+    """Load the pretrained state dict directly or reconstruct a trained model export."""
     path = Path(path)
     if path.name == WEIGHTS.name:
         payload = path.read_bytes()

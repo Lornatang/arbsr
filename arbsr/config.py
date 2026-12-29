@@ -19,7 +19,7 @@ from typing import Any
 import yaml
 
 RECIPE = Path(__file__).parent / "configs" / "arbrcan.yaml"
-WEIGHTS = Path("results/pretrained_models/model_150.pt")
+PRETRAINED_DIR = Path("results", "pretrained_models")
 
 
 def _integer(name: str, value: int, minimum: int = 1) -> None:

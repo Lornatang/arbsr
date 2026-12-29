@@ -2,7 +2,7 @@
 
 Train ArbRCAN and upscale RGB images with a single PyTorch model for integer, fractional and asymmetric scales.
 The network follows the scale-aware feature adaptation and upsampling design from [Wang et al.][paper].
-Use the [authors' pretrained weights][weights] for prediction, evaluation or fine-tuning.
+One set of [pretrained weights][weights] supports prediction, evaluation and fine-tuning.
 
 [Pretrained models][weights] · [Datasets](#datasets) · [Experiment guide](docs/experiments.md) · [Development](CONTRIBUTING.md)
 · [Code organization](CONTRIBUTING.md#code-organization)
@@ -18,7 +18,7 @@ The installation includes the `arbsr` command. You can also use `python -m arbsr
 git clone https://github.com/Lornatang/arbsr.git
 cd arbsr
 python -m pip install -e .
-arbsr download
+arbsr download arbrcan
 arbsr predict --input assets/119082.png --output results/119082-x4.png
 ```
 
@@ -37,16 +37,15 @@ arbsr predict --input images --output results/upscaled --width 2
 
 ## Model weights
 
-[SYSU-SAIL][upstream] publishes one ArbRCAN checkpoint for multiple scales.
-`arbsr download` verifies the file against the [packaged SHA-256 manifest](arbsr/SHA256SUMS) and reuses verified local copies.
-Prediction and evaluation load the original file directly.
+The downloader verifies each file against the [SHA-256 manifest](arbsr/SHA256SUMS) packaged with the code
+and reuses verified local copies.
 
-| Network | Weights | Default location |
-| --- | --- | --- |
-| ArbRCAN | [Epoch 150][weights] | `results/pretrained_models/model_150.pt` |
+| Network | Scales | Model name | Weights |
+| --- | --- | --- | --- |
+| ArbRCAN | Integer, fractional and asymmetric | `arbrcan` | `arbrcan.pt` |
 
-Keep the filename `model_150.pt` when supplying the official checkpoint from another directory.
-Use `--weights` to select a different path or an export from a training run.
+Use `arbsr download arbrcan` to save `arbrcan.pt` in `results/pretrained_models/`.
+Prediction and evaluation use this model by default. Pass `--weights` to select a training export.
 
 ## Datasets
 
@@ -69,7 +68,7 @@ Use the built-in `arbrcan` recipe or pass the path to a custom YAML file.
 The [recipe](arbsr/configs/arbrcan.yaml) ships with the Python package. The CLI and Python API use the same loader.
 
 ```shell
-arbsr download
+arbsr download arbrcan
 arbsr evaluate --config arbrcan
 arbsr evaluate --config arbrcan --output results/evaluation
 ```
@@ -79,7 +78,7 @@ together as shown in the [evaluation guide](docs/experiments.md#evaluation-proto
 
 ### Benchmark results
 
-We evaluated the [official ArbRCAN weights][weights] on full images in FP32 without self-ensemble.
+We evaluated the [pretrained ArbRCAN weights][weights] on full images in FP32 without self-ensemble.
 At 2×, 3× and 4×, we cropped 2, 3 and 4 pixels respectively from each edge before computing PSNR and SSIM
 on the BT.601 Y channel. Scores are per-image averages over the local bicubic pairs for each benchmark.
 
@@ -105,11 +104,11 @@ arbsr train --config arbrcan
 | ArbRCAN | 1,000 | 1e-4, halved every 200 epochs | Pixel L1 |
 
 This recipe trains directly on DIV2K. The paper also describes knowledge transfer from scale-specific teachers.
-To fine-tune the official model, start a new run with the downloaded weights.
+To fine-tune ArbRCAN, start a new run from the pretrained weights.
 
 ```shell
-arbsr download
-arbsr train --config arbrcan --initial-weights results/pretrained_models/model_150.pt
+arbsr download arbrcan
+arbsr train --config arbrcan --initial-weights results/pretrained_models/arbrcan.pt
 ```
 
 Each epoch evaluates the current network on Set5. Both PSNR and SSIM must exceed their previous maxima
@@ -127,7 +126,7 @@ Public classes and helpers are available from the top-level `arbsr` package.
 import cv2
 from arbsr import Predictor
 
-predictor = Predictor("results/pretrained_models/model_150.pt", device="auto", width=2.5, height=3)
+predictor = Predictor("results/pretrained_models/arbrcan.pt", device="auto", width=2.5, height=3)
 predictor.predict("assets/119082.png", "results/119082-asymmetric.png")
 predictor.predict("images", "results/upscaled")
 
@@ -183,5 +182,5 @@ for the original [ArbSR implementation][upstream].
 
 [paper]: https://arxiv.org/abs/2004.03791
 [upstream]: https://github.com/SYSU-SAIL/ArbSR
-[weights]: https://github.com/SYSU-SAIL/ArbSR/blob/e4f3000d839274c4267a53cf24120d61dae8104d/experiment/ArbRCAN/model/model_150.pt
+[weights]: https://github.com/SYSU-SAIL/ArbSR/tree/e4f3000d839274c4267a53cf24120d61dae8104d/experiment/ArbRCAN/model
 [div2k]: https://data.vision.ee.ethz.ch/cvl/DIV2K/

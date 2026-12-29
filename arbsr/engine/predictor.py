@@ -16,9 +16,9 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from arbsr.config import WEIGHTS
 from arbsr.engine.runtime import select_device
 from arbsr.utils.checkpoint import load_model
+from arbsr.utils.files import WEIGHTS
 from arbsr.utils.image import bgr_to_tensor, image_paths, save_image, tensor_to_bgr
 
 
@@ -29,7 +29,7 @@ class Predictor:
         """Load one model for repeated prediction.
 
         Args:
-            weights: Official checkpoint or model export.
+            weights: Pretrained weights or model export.
             device: Automatic selection, CPU or a CUDA device.
             width: Horizontal scale factor.
             height: Vertical scale factor. Defaults to the horizontal factor.

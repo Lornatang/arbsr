@@ -15,15 +15,15 @@ import argparse
 import json
 from pathlib import Path
 
-from .config import WEIGHTS
-from .utils.files import download_weights
+from .utils.files import WEIGHTS, download_weights
 
 
 def main(argv: list[str] | None = None) -> None:
     """Parse commands without importing PyTorch or TensorBoard for help."""
     parser = argparse.ArgumentParser(prog="arbsr", description="Scale-arbitrary image super-resolution in PyTorch")
     commands = parser.add_subparsers(dest="task", required=True)
-    commands.add_parser("download", help="Download and verify the official ArbRCAN weights")
+    download = commands.add_parser("download", help="Download and verify pretrained models")
+    download.add_argument("model", choices=[WEIGHTS.stem], help="Pretrained model name")
     prepare = commands.add_parser("prepare", help="Extract training patches from high-resolution images")
     prepare.add_argument("--input", type=Path, default=Path("datasets/DIV2K/original/DIV2K_train_HR"))
     prepare.add_argument("--output", type=Path, default=Path("datasets/DIV2K/ArbSR/train"))
@@ -41,7 +41,7 @@ def main(argv: list[str] | None = None) -> None:
     start.add_argument("--resume", type=Path, help="Continue a run from last.pt")
     start.add_argument("--initial-weights", type=Path, help="Start a new run from pretrained weights")
     for command in (evaluation, prediction):
-        command.add_argument("--weights", type=Path, default=WEIGHTS, help="Official model_150.pt or trained model export")
+        command.add_argument("--weights", type=Path, default=WEIGHTS, help="Model weights (default: arbrcan.pt)")
     evaluation.add_argument("--output", type=Path, help="Save the predictions used for evaluation")
     prediction.add_argument("--input", type=Path, required=True, help="Source file or directory")
     prediction.add_argument("--output", type=Path, required=True, help="Destination file or directory")
@@ -49,7 +49,7 @@ def main(argv: list[str] | None = None) -> None:
     prediction.add_argument("--height", type=float, help="Vertical scale factor (defaults to the horizontal factor)")
     args = parser.parse_args(argv)
     if args.task == "download":
-        print(download_weights())
+        print(download_weights(args.model))
     elif args.task == "prepare":
         from .data.prepare import prepare as extract_patches
 

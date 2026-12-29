@@ -18,11 +18,12 @@ from typing import NamedTuple
 import torch
 from torch import nn
 
-from arbsr.config import WEIGHTS, Config, DataConfig, load_config
+from arbsr.config import Config, DataConfig, load_config
 from arbsr.data.dataset import PairedDataset
 from arbsr.engine.runtime import select_device
 from arbsr.metrics.quality import PSNR, SSIM
 from arbsr.utils.checkpoint import load_model
+from arbsr.utils.files import WEIGHTS
 from arbsr.utils.image import save_image, tensor_to_bgr
 
 
@@ -63,7 +64,7 @@ def evaluate(
 
     Args:
         config: Built-in recipe, YAML path or validated configuration.
-        weights: Official checkpoint or model export.
+        weights: Pretrained weights or model export.
         device: Automatic selection, CPU or a CUDA device.
         output: Optional destination for predicted images.
 
