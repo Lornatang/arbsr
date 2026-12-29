@@ -40,3 +40,36 @@ def test_prepare_preserves_existing_files(tmp_path):
     with pytest.raises((FileExistsError, FileNotFoundError, ValueError)):
         main(argparse.Namespace(output_dir=output, images_dir=tmp_path / "missing"))
     assert marker.read_bytes() == b"keep"
+
+
+def test_pairs_match_rgb_and_ignore_sidecars(tmp_path):
+    """Read corresponding normalized pixels regardless of creation order."""
+    for name, order in (("gt", [1, 2]), ("lr", [2, 1])):
+        directory = tmp_path / name
+        directory.mkdir()
+        for i in order:
+            image = np.full((12, 14, 3), (i, 0, 255), np.uint8)
+            cv2.imwrite(str(directory / f"{i}.png"), image)
+    (directory / "notes.txt").touch()
+    data = PairedDataset(tmp_path / "gt", tmp_path / "lr")
+    assert len(data) == 2
+    assert data[0]["gt"][:, 0, 0].tolist() == pytest.approx([1, 0, 1 / 255])
+    assert data[1]["gt"].equal(data[1]["lr"])
+
+
+def test_sample_batch_shared_crop_and_quantization(monkeypatch):
+    """Check width-first scales, common crop offsets and 8-bit rounding."""
+    import torch
+
+    from arbsr.data import sample_batch
+
+    choices = iter([1.5, 2.0])
+    monkeypatch.setattr("random.choice", lambda _: next(choices))
+    torch.manual_seed(12)
+    batch = torch.rand(1, 3, 16, 16).expand(2, -1, -1, -1)
+    lr, gt, width, height = sample_batch(batch, 8, [1.5, 2.0])
+    assert (width, height) == (1.5, 2.0)
+    assert gt.shape == (2, 3, 16, 12) and gt[0].equal(gt[1])
+    assert lr.shape == (2, 3, 8, 8)
+    assert 0 <= lr.min() <= lr.max() <= 1
+    assert (lr * 255).round().equal(lr * 255)

@@ -12,14 +12,24 @@
 # limitations under the License.
 # ==============================================================================
 import math
-import random
 from typing import Any
 
-import cv2
 import numpy as np
 import torch
-from numpy import ndarray
 from torch import Tensor
+
+from arbsr.images import (
+    center_crop,
+    image_to_tensor,
+    preprocess_one_image,
+    random_crop,
+    random_crop_torch,
+    random_horizontally_flip,
+    random_rotate,
+    random_vertically_flip,
+    rgb_to_ycbcr_torch,
+    tensor_to_image,
+)
 
 __all__ = [
     "image_to_tensor", "tensor_to_image",
@@ -128,84 +138,13 @@ def _calculate_weights_indices(in_length: int,
     return weights, indices, int(sym_len_s), int(sym_len_e)
 
 
-def image_to_tensor(image: ndarray, range_norm: bool, half: bool) -> Tensor:
-    """Convert the image data type to the Tensor (NCWH) data type supported by PyTorch
-
-    Args:
-        image (np.ndarray): The image data read by ``OpenCV.imread``, the data range is [0,255] or [0, 1]
-        range_norm (bool): Scale [0, 1] data to between [-1, 1]
-        half (bool): Whether to convert torch.float32 similarly to torch.half type
-
-    Returns:
-        tensor (Tensor): Data types supported by PyTorch
-
-    Examples:
-        >>> example_image = cv2.imread("lr_image.bmp")
-        >>> example_tensor = image_to_tensor(example_image, range_norm=True, half=False)
-
-    """
-    # Convert image data type to Tensor data type
-    tensor = torch.from_numpy(np.ascontiguousarray(image)).permute(2, 0, 1).float()
-
-    # Scale the image data from [0, 1] to [-1, 1]
-    if range_norm:
-        tensor = tensor.mul(2.0).sub(1.0)
-
-    # Convert torch.float32 image data type to torch.half image data type
-    if half:
-        tensor = tensor.half()
-
-    return tensor
-
-
-def tensor_to_image(tensor: Tensor, range_norm: bool, half: bool) -> Any:
-    """Convert the Tensor(NCWH) data type supported by PyTorch to the np.ndarray(WHC) image data type
-
-    Args:
-        tensor (Tensor): Data types supported by PyTorch (NCHW), the data range is [0, 1]
-        range_norm (bool): Scale [-1, 1] data to between [0, 1]
-        half (bool): Whether to convert torch.float32 similarly to torch.half type.
-
-    Returns:
-        image (np.ndarray): Data types supported by PIL or OpenCV
-
-    Examples:
-        >>> example_image = cv2.imread("lr_image.bmp")
-        >>> example_tensor = image_to_tensor(example_image, range_norm=False, half=False)
-
-    """
-    if range_norm:
-        tensor = tensor.add(1.0).div(2.0)
-    if half:
-        tensor = tensor.half()
-
-    image = tensor.squeeze(0).permute(1, 2, 0).mul(255).clamp(0, 255).cpu().numpy().astype("uint8")
-
-    return image
-
-
-def preprocess_one_image(image_path: str, device: torch.device) -> Tensor:
-    image = cv2.imread(image_path).astype(np.float32) / 255.0
-
-    # BGR to RGB
-    image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-
-    # Convert image data to pytorch format data
-    tensor = image_to_tensor(image, False, False).unsqueeze_(0)
-
-    # Transfer tensor channel image format data to CUDA device
-    tensor = tensor.to(device=device, memory_format=torch.channels_last, non_blocking=True)
-
-    return tensor
-
-
 # Code reference `https://github.com/xinntao/BasicSR/blob/master/basicsr/utils/matlab_functions.py`
-def image_resize(image: Any, scale_factor_list: list[float, float], antialiasing: bool = True) -> Any:
+def image_resize(image: Any, scale_factor_list: list[float], antialiasing: bool = True) -> Any:
     """Implementation of `imresize` function in Matlab under Python language.
 
     Args:
         image: The input image.
-        scale_factor_list (list[float, float]): Scale factor list. The same scale applies for both height and width.
+        scale_factor_list (list[float]): Scale factor list. The same scale applies for both height and width.
         antialiasing (bool): Whether to apply antialiasing when down-sampling operations.
             Caution: Bicubic down-sampling in `PIL` uses antialiasing by default. Default: ``True``.
 
@@ -413,34 +352,6 @@ def ycbcr_to_bgr(image: np.ndarray) -> np.ndarray:
     return image
 
 
-def rgb_to_ycbcr_torch(tensor: Tensor, only_use_y_channel: bool) -> Tensor:
-    """Implementation of rgb2ycbcr function in Matlab under PyTorch
-
-    References from：`https://en.wikipedia.org/wiki/YCbCr#ITU-R_BT.601_conversion`
-
-    Args:
-        tensor (Tensor): Image data in PyTorch format
-        only_use_y_channel (bool): Extract only Y channel
-
-    Returns:
-        tensor (Tensor): YCbCr image data in PyTorch format
-
-    """
-    if only_use_y_channel:
-        weight = Tensor([[65.481], [128.553], [24.966]]).to(tensor)
-        tensor = torch.matmul(tensor.permute(0, 2, 3, 1), weight).permute(0, 3, 1, 2) + 16.0
-    else:
-        weight = Tensor([[65.481, -37.797, 112.0],
-                         [128.553, -74.203, -93.786],
-                         [24.966, 112.0, -18.214]]).to(tensor)
-        bias = Tensor([16, 128, 128]).view(1, 3, 1, 1).to(tensor)
-        tensor = torch.matmul(tensor.permute(0, 2, 3, 1), weight).permute(0, 3, 1, 2) + bias
-
-    tensor /= 255.
-
-    return tensor
-
-
 def bgr_to_ycbcr_torch(tensor: Tensor, only_use_y_channel: bool) -> Tensor:
     """Implementation of bgr2ycbcr function in Matlab under PyTorch
 
@@ -467,153 +378,3 @@ def bgr_to_ycbcr_torch(tensor: Tensor, only_use_y_channel: bool) -> Tensor:
     tensor /= 255.
 
     return tensor
-
-
-def center_crop(image: np.ndarray, image_size: list[int, int]) -> np.ndarray:
-    """Crop small image patches from one image center area.
-
-    Args:
-        image (np.ndarray): The input image for `OpenCV.imread`.
-        image_size (list[int, int]): The size of the captured image area.
-
-    Returns:
-        patch_image (np.ndarray): Small patch image
-
-    """
-    image_height, image_width = image.shape[:2]
-
-    # Just need to find the top and left coordinates of the image
-    top = (image_height - image_size[1]) // 2
-    left = (image_width - image_size[0]) // 2
-
-    # Crop image patch
-    patch_image = image[top:top + image_size[1], left:left + image_size[0], ...]
-
-    return patch_image
-
-
-def random_crop(image: np.ndarray, image_size: list[int, int]) -> np.ndarray:
-    """Crop small image patches from one image.
-
-    Args:
-        image (np.ndarray): The input image for `OpenCV.imread`.
-        image_size (list[int, int]): The size of the captured image area.
-
-    Returns:
-        patch_image (np.ndarray): Small patch image
-
-    """
-    image_height, image_width = image.shape[:2]
-
-    # Just need to find the top and left coordinates of the image
-    top = random.randint(0, image_height - image_size[1])
-    left = random.randint(0, image_width - image_size[0])
-
-    # Crop image patch
-    patch_image = image[top:top + image_size[1], left:left + image_size[0], ...]
-
-    return patch_image
-
-
-def random_rotate(image,
-                  angles: list,
-                  center: tuple[int, int] = None,
-                  scale_factor: float = 1.0) -> np.ndarray:
-    """Rotate an image by a random angle
-
-    Args:
-        image (np.ndarray): Image read with OpenCV
-        angles (list): Rotation angle range
-        center (optional, tuple[int, int]): High resolution image selection center point. Default: ``None``
-        scale_factor (optional, float): scaling factor. Default: 1.0
-
-    Returns:
-        rotated_image (np.ndarray): image after rotation
-
-    """
-    image_height, image_width = image.shape[:2]
-
-    if center is None:
-        center = (image_width // 2, image_height // 2)
-
-    # Random select specific angle
-    angle = random.choice(angles)
-    matrix = cv2.getRotationMatrix2D(center, angle, scale_factor)
-    rotated_image = cv2.warpAffine(image, matrix, (image_width, image_height))
-
-    return rotated_image
-
-
-def random_horizontally_flip(image: np.ndarray, p: float = 0.5) -> np.ndarray:
-    """Flip the image upside down randomly
-
-    Args:
-        image (np.ndarray): Image read with OpenCV
-        p (optional, float): Horizontally flip probability. Default: 0.5
-
-    Returns:
-        horizontally_flip_image (np.ndarray): image after horizontally flip
-
-    """
-    if random.random() < p:
-        horizontally_flip_image = cv2.flip(image, 1)
-    else:
-        horizontally_flip_image = image
-
-    return horizontally_flip_image
-
-
-def random_vertically_flip(image: np.ndarray, p: float = 0.5) -> np.ndarray:
-    """Flip an image horizontally randomly
-
-    Args:
-        image (np.ndarray): Image read with OpenCV
-        p (optional, float): Vertically flip probability. Default: 0.5
-
-    Returns:
-        vertically_flip_image (np.ndarray): image after vertically flip
-
-    """
-    if random.random() < p:
-        vertically_flip_image = cv2.flip(image, 0)
-    else:
-        vertically_flip_image = image
-
-    return vertically_flip_image
-
-
-def random_crop_torch(
-        gt_images: Tensor,
-        patch_gt_image_size: list[int, int]
-) -> Tensor:
-    """Crop small image patches from one image.
-
-    Args:
-        gt_images (Tensor): High resolution images
-        patch_gt_image_size (list[int, int]): The size of the captured high-resolution image area. (H, W)
-
-    Returns:
-        patch_gt_images (Tensor): Small gt patch images
-
-    """
-    gt_image_height, gt_image_width = gt_images[0].size()[1:]
-
-    patch_gt_image_width, patch_gt_image_height = patch_gt_image_size
-
-    # Just need to find the top and left coordinates of the image
-    gt_top = random.randint(0, gt_image_height - patch_gt_image_height)
-    gt_left = random.randint(0, gt_image_width - patch_gt_image_width)
-
-    patch_gt_images = torch.zeros([gt_images.shape[0], gt_images.shape[1], patch_gt_image_height, patch_gt_image_width],
-                                  dtype=gt_images.dtype,
-                                  device=gt_images.device)
-
-    # Crop image patch
-    for i in range(gt_images.shape[0]):
-        patch_gt_images[i, :, :, :] = gt_images[
-                                      i,
-                                      :,
-                                      gt_top:gt_top + patch_gt_image_height,
-                                      gt_left:gt_left + patch_gt_image_width]
-
-    return patch_gt_images

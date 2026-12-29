@@ -17,12 +17,15 @@ import torch
 from model import arbsr_rcan
 
 
-@pytest.mark.parametrize("shape, scales, expected", [
-    ((10, 12), (2.0, 1.5), (15, 24)),
-    ((9, 11), (2.0, 2.0), (18, 22)),
-    ((10, 12), (1.5,), (15, 18)),
-    ((10, 12), (2.0, 2.0), (20, 24)),
-])
+@pytest.mark.parametrize(
+    "shape, scales, expected",
+    [
+        ((10, 12), (2.0, 1.5), (15, 24)),
+        ((9, 11), (2.0, 2.0), (18, 22)),
+        ((10, 12), (1.5,), (15, 18)),
+        ((10, 12), (2.0, 2.0), (20, 24)),
+    ],
+)
 def test_model_scales_and_gradients(shape, scales, expected):
     """Scale width and height independently with finite gradients."""
     torch.manual_seed(1729)

@@ -11,115 +11,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-"""Realize the function of dataset preparation."""
-import os
 import queue
 import threading
 
-import cv2
-import numpy as np
 import torch
-from torch import Tensor
-from torch.utils.data import Dataset, DataLoader
+from torch.utils.data import DataLoader
 
-import imgproc
+from arbsr.data import PairedDataset as TestImageDataset
+from arbsr.data import TrainingDataset as TrainValidImageDataset
 
 __all__ = [
     "TrainValidImageDataset", "TestImageDataset",
     "PrefetchGenerator", "PrefetchDataLoader", "CPUPrefetcher", "CUDAPrefetcher",
 ]
-
-
-class TrainValidImageDataset(Dataset):
-    """Define training/valid dataset loading methods.
-
-    Args:
-        image_dir (str): Train/Valid dataset address.
-        lr_image_size (int): Low resolution image size.
-        upscale_factor_list (list): Image up scale factor list.
-        mode (str): Data set loading method, the training data set is for data enhancement, and the
-            verification dataset is not for data enhancement.
-    """
-
-    def __init__(
-            self,
-            image_dir: str,
-            lr_image_size: int,
-            upscale_factor_list: list,
-            mode: str,
-    ) -> None:
-        super(TrainValidImageDataset, self).__init__()
-        self.image_file_names = [os.path.join(image_dir, image_file_name) for image_file_name in os.listdir(image_dir)]
-        self.lr_image_size = lr_image_size
-        self.upscale_factor_list = upscale_factor_list
-        self.mode = mode
-
-    def __getitem__(self, batch_index: int) -> dict[str, Tensor]:
-        # Read a batch of image data
-        gt_image = cv2.imread(self.image_file_names[batch_index]).astype(np.float32) / 255.
-
-        # Crop small image size
-        gt_image_width = int(self.lr_image_size * max(self.upscale_factor_list))
-        gt_image_height = int(self.lr_image_size * max(self.upscale_factor_list))
-
-        # Image processing operations
-        if self.mode == "Train":
-            gt_crop_image = imgproc.random_crop(gt_image, [gt_image_width, gt_image_height])
-            gt_crop_image = imgproc.random_rotate(gt_crop_image, [90, 180, 270])
-            gt_crop_image = imgproc.random_horizontally_flip(gt_crop_image, 0.5)
-            gt_crop_image = imgproc.random_vertically_flip(gt_crop_image, 0.5)
-        elif self.mode == "Valid":
-            gt_crop_image = imgproc.center_crop(gt_image, [gt_image_width, gt_image_height])
-        else:
-            raise ValueError("Unsupported data processing model, please use `Train` or `Valid`.")
-
-        # BGR convert RGB
-        gt_crop_image = cv2.cvtColor(gt_crop_image, cv2.COLOR_BGR2RGB)
-
-        # Convert image data into Tensor stream format (PyTorch).
-        # Note: The range of input and output is between [0, 1]
-        gt_crop_tensor = imgproc.image_to_tensor(gt_crop_image, False, False)
-
-        return {"gt": gt_crop_tensor}
-
-    def __len__(self) -> int:
-        return len(self.image_file_names)
-
-
-class TestImageDataset(Dataset):
-    """Define Test dataset loading methods.
-
-    Args:
-        test_gt_images_dir (str): ground truth image in test image
-        test_lr_images_dir (str): low-resolution image in test image
-    """
-
-    def __init__(self, test_gt_images_dir: str, test_lr_images_dir: str) -> None:
-        super(TestImageDataset, self).__init__()
-        names = sorted(os.listdir(test_gt_images_dir))
-        if not names or names != sorted(os.listdir(test_lr_images_dir)):
-            raise ValueError("Expected nonempty paired GT and LR directories with matching filenames")
-        self.gt_image_file_names = [os.path.join(test_gt_images_dir, name) for name in names]
-        self.lr_image_file_names = [os.path.join(test_lr_images_dir, name) for name in names]
-
-    def __getitem__(self, batch_index: int) -> [torch.Tensor, torch.Tensor]:
-        # Read a batch of image data
-        gt_image = cv2.imread(self.gt_image_file_names[batch_index]).astype(np.float32) / 255.
-        lr_image = cv2.imread(self.lr_image_file_names[batch_index]).astype(np.float32) / 255.
-
-        # BGR convert RGB
-        gt_image = cv2.cvtColor(gt_image, cv2.COLOR_BGR2RGB)
-        lr_image = cv2.cvtColor(lr_image, cv2.COLOR_BGR2RGB)
-
-        # Convert image data into Tensor stream format (PyTorch).
-        # Note: The range of input and output is between [0, 1]
-        gt_tensor = imgproc.image_to_tensor(gt_image, False, False)
-        lr_tensor = imgproc.image_to_tensor(lr_image, False, False)
-
-        return {"gt": gt_tensor, "lr": lr_tensor}
-
-    def __len__(self) -> int:
-        return len(self.gt_image_file_names)
 
 
 class PrefetchGenerator(threading.Thread):
