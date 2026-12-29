@@ -96,9 +96,11 @@ class TestImageDataset(Dataset):
 
     def __init__(self, test_gt_images_dir: str, test_lr_images_dir: str) -> None:
         super(TestImageDataset, self).__init__()
-        # Get all image file names in folder
-        self.gt_image_file_names = [os.path.join(test_gt_images_dir, x) for x in os.listdir(test_gt_images_dir)]
-        self.lr_image_file_names = [os.path.join(test_lr_images_dir, x) for x in os.listdir(test_lr_images_dir)]
+        names = sorted(os.listdir(test_gt_images_dir))
+        if not names or names != sorted(os.listdir(test_lr_images_dir)):
+            raise ValueError("Expected nonempty paired GT and LR directories with matching filenames")
+        self.gt_image_file_names = [os.path.join(test_gt_images_dir, name) for name in names]
+        self.lr_image_file_names = [os.path.join(test_lr_images_dir, name) for name in names]
 
     def __getitem__(self, batch_index: int) -> [torch.Tensor, torch.Tensor]:
         # Read a batch of image data

@@ -14,7 +14,6 @@
 import argparse
 import multiprocessing
 import os
-import shutil
 
 import cv2
 import numpy as np
@@ -22,12 +21,9 @@ from tqdm import tqdm
 
 
 def main(args) -> None:
-    if os.path.exists(args.output_dir):
-        shutil.rmtree(args.output_dir)
-    os.makedirs(args.output_dir)
-
     # Get all image paths
     image_file_names = os.listdir(args.images_dir)
+    os.makedirs(args.output_dir, exist_ok=False)
 
     # Splitting images with multiple threads
     progress_bar = tqdm(total=len(image_file_names), unit="image", desc="Prepare split image")

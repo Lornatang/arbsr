@@ -66,7 +66,13 @@ class ArbSRRCAN(nn.Module):
         self.conv3 = nn.Conv2d(channels, out_channels, (3, 3), (1, 1), (1, 1))
 
     def forward(self, x: Tensor, w_scale: Tensor, h_scale: Tensor = None) -> Tensor:
-        return self._forward_impl(x, w_scale, h_scale)
+        if x.ndim != 4 or min(x.shape[-2:]) < 2:
+            raise ValueError("Expected NCHW input with height and width of at least 2")
+        if h_scale is None:
+            h_scale = w_scale
+        if not all(math.isfinite(scale) and scale > 0 for scale in (w_scale, h_scale)):
+            raise ValueError("Expected positive finite scale factors")
+        return self._forward_impl(x, float(w_scale), float(h_scale))
 
     # Support torch.script function.
     def _forward_impl(self, x: Tensor, w_scale: Tensor, h_scale: Tensor) -> Tensor:
@@ -220,7 +226,10 @@ class _ScaleAwareFeatureAdaption(nn.Module):
     def forward(self, x: Tensor, w_scale: Tensor, h_scale: Tensor) -> Tensor:
         identity = x
 
-        mask = self.mask(x)
+        # Pool even dimensions, then trim the upsampled mask back to the input.
+        height, width = x.shape[-2:]
+        padded = F_torch.pad(x, (0, width % 2, 0, height % 2), mode="replicate") if height % 2 or width % 2 else x
+        mask = self.mask(padded)[:, :, :height, :width]
         adaption = self.adaption(x, h_scale, w_scale)
 
         out = torch.mul(adaption, mask)
@@ -321,7 +330,7 @@ class _ScaleAwareUpsampling(nn.Module):
         # sampled using bilinear interpolation and convolved with the
         # predicted filters to produce the output features at (x, y).
         # Grid sample
-        feature_grid = _grid_sample(x, offset, h_scale, w_scale)
+        feature_grid = _grid_sample(x, offset, w_scale, h_scale)
         feature = feature_grid.unsqueeze(-1).permute(0, 2, 3, 1, 4)
 
         # Spatially-varying filtering
