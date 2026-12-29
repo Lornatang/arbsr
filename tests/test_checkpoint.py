@@ -81,7 +81,13 @@ def test_download_model_name_and_reuse(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     payload = b"model"
     monkeypatch.setattr(files, "SHA256", hashlib.sha256(payload).hexdigest())
-    monkeypatch.setattr(files, "urlopen", lambda *args, **kwargs: io.BytesIO(payload))
+
+    def fetch(url, *, timeout):
+        """Require the model asset from this project's versioned release."""
+        assert url == "https://github.com/Lornatang/arbsr/releases/download/v1.0.0/arbrcan.pt"
+        return io.BytesIO(payload)
+
+    monkeypatch.setattr(files, "urlopen", fetch)
     main(["download", "arbrcan"])
     expected = Path("results", "pretrained_models", "arbrcan.pt")
     assert Path(capsys.readouterr().out.strip()) == expected

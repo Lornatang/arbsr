@@ -2,9 +2,9 @@
 
 Train ArbRCAN and upscale RGB images with a single PyTorch model for integer, fractional and asymmetric scales.
 The network follows the scale-aware feature adaptation and upsampling design from [Wang et al.][paper].
-One set of [pretrained weights][weights] supports prediction, evaluation and fine-tuning.
+One set of [pretrained weights][release] supports prediction, evaluation and fine-tuning.
 
-[Pretrained models][weights] · [Datasets](#datasets) · [Experiment guide](docs/experiments.md) · [Development](CONTRIBUTING.md)
+[Pretrained models][release] · [Datasets](#datasets) · [Experiment guide](docs/experiments.md) · [Development](CONTRIBUTING.md)
 · [Code organization](CONTRIBUTING.md#code-organization)
 
 ## Quick start
@@ -37,12 +37,13 @@ arbsr predict --input images --output results/upscaled --width 2
 
 ## Model weights
 
-The downloader verifies each file against the [SHA-256 manifest](arbsr/SHA256SUMS) packaged with the code
+[Release v1.0.0][release] includes the ArbRCAN weights and a [SHA-256 manifest][checksums].
+The downloader verifies the weights against the [manifest packaged with the code](arbsr/SHA256SUMS)
 and reuses verified local copies.
 
 | Network | Scales | Model name | Weights |
 | --- | --- | --- | --- |
-| ArbRCAN | Integer, fractional and asymmetric | `arbrcan` | `arbrcan.pt` |
+| ArbRCAN | Integer, fractional and asymmetric | `arbrcan` | [`arbrcan.pt`][weights] |
 
 Use `arbsr download arbrcan` to save `arbrcan.pt` in `results/pretrained_models/`.
 Prediction and evaluation use this model by default. Pass `--weights` to select a training export.
@@ -78,7 +79,7 @@ together as shown in the [evaluation guide](docs/experiments.md#evaluation-proto
 
 ### Benchmark results
 
-We evaluated the [pretrained ArbRCAN weights][weights] on full images in FP32 without self-ensemble.
+We evaluated the [v1.0.0 ArbRCAN weights][release] on full images in FP32 without self-ensemble.
 At 2×, 3× and 4×, we cropped 2, 3 and 4 pixels respectively from each edge before computing PSNR and SSIM
 on the BT.601 Y channel. Scores are per-image averages over the local bicubic pairs for each benchmark.
 
@@ -182,5 +183,7 @@ for the original [ArbSR implementation][upstream].
 
 [paper]: https://arxiv.org/abs/2004.03791
 [upstream]: https://github.com/SYSU-SAIL/ArbSR
-[weights]: https://github.com/SYSU-SAIL/ArbSR/tree/e4f3000d839274c4267a53cf24120d61dae8104d/experiment/ArbRCAN/model
+[release]: https://github.com/Lornatang/arbsr/releases/tag/v1.0.0
+[weights]: https://github.com/Lornatang/arbsr/releases/download/v1.0.0/arbrcan.pt
+[checksums]: https://github.com/Lornatang/arbsr/releases/download/v1.0.0/SHA256SUMS
 [div2k]: https://data.vision.ee.ethz.ch/cvl/DIV2K/

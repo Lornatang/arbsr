@@ -21,7 +21,7 @@ from urllib.request import urlopen
 
 from arbsr.config import PRETRAINED_DIR
 
-MODEL_URL = "https://raw.githubusercontent.com/SYSU-SAIL/ArbSR/e4f3000d839274c4267a53cf24120d61dae8104d/experiment/ArbRCAN/model/model_150.pt"
+RELEASE_URL = "https://github.com/Lornatang/arbsr/releases/download/v1.0.0"
 SHA256, FILENAME = files("arbsr").joinpath("SHA256SUMS").read_text(encoding="utf-8").split()
 WEIGHTS = PRETRAINED_DIR / FILENAME
 
@@ -52,7 +52,7 @@ def download_weights(model: str) -> Path:
     if WEIGHTS.is_file():
         verify_weights(WEIGHTS.read_bytes())
         return WEIGHTS
-    with urlopen(MODEL_URL, timeout=90) as response:
+    with urlopen(f"{RELEASE_URL}/{WEIGHTS.name}", timeout=90) as response:
         payload = response.read()
     verify_weights(payload)
     with stage_output_file(WEIGHTS) as temporary:

@@ -70,6 +70,8 @@ Limit Python lines to 150 characters. Add behavioral tests alongside changes.
 ## Model releases
 
 The [release workflow](.github/workflows/release-tests.yml) checks the pretrained model on CPU.
+It verifies that [Release v1.0.0](https://github.com/Lornatang/arbsr/releases/tag/v1.0.0) ships the same
+`SHA256SUMS` as the Python package.
 It compares two README images within one 8-bit level and checks selected FP32 values from a reference run.
 To run it locally, set `ARBSR_RELEASE_TESTS=1` and execute `uv run --no-sync python -m pytest -q tests/test_release.py`.
 The first run downloads the weights if needed.

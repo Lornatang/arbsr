@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Download `arbrcan.pt` from [ArbSR model release v1.0.0](https://github.com/Lornatang/arbsr/releases/tag/v1.0.0).
 - Load the ArbRCAN checkpoint directly and verify its SHA-256 before use.
 - Use a single packaged CLI and Python API for training, evaluation and prediction.
 - Remove the previous checkpoint format, conversion command, root launchers and compatibility imports.

@@ -12,7 +12,9 @@
 # limitations under the License.
 # ==============================================================================
 import os
+from importlib.resources import files
 from pathlib import Path
+from urllib.request import urlopen
 
 import cv2
 import numpy as np
@@ -20,9 +22,15 @@ import pytest
 import torch
 
 from arbsr import Predictor
-from arbsr.utils.files import download_weights
+from arbsr.utils.files import RELEASE_URL, download_weights
 
 pytestmark = pytest.mark.skipif(os.getenv("ARBSR_RELEASE_TESTS") != "1", reason="Set ARBSR_RELEASE_TESTS=1 to fetch pretrained weights")
+
+
+def test_release_manifest_matches_package():
+    """Check that manual downloads and the installed CLI use identical checksums."""
+    with urlopen(f"{RELEASE_URL}/SHA256SUMS", timeout=30) as response:
+        assert response.read() == files("arbsr").joinpath("SHA256SUMS").read_bytes()
 
 
 @pytest.mark.parametrize("width, height, name", [(4, 4, "sr_119082.png"), (2.5, 3, "sr_119082_w2.5_h3.png")])
