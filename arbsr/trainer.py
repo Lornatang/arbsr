@@ -16,6 +16,7 @@ import hashlib
 import math
 import random
 import shutil
+import time
 import warnings
 from dataclasses import asdict
 from pathlib import Path
@@ -23,12 +24,12 @@ from typing import Any
 
 import numpy as np
 import torch
+from tensorboardX import SummaryWriter
 from torch.nn import functional as F
 from torch.optim import Adam
 from torch.optim.lr_scheduler import StepLR
 from torch.optim.swa_utils import AveragedModel
 from torch.utils.data import DataLoader
-from torch.utils.tensorboard import SummaryWriter
 
 from .checkpoint import atomic_path, capture_rng, load_model, read_checkpoint, restore_rng, save_checkpoint
 from .config import Config
@@ -232,7 +233,8 @@ class Trainer:
 
     def fit(self) -> Path:
         """Select best only when both scores exceed their respective previous maxima."""
-        with SummaryWriter(str(self.output / "logs")) as writer:
+        # A rapid resume may otherwise reuse the same second-resolution event filename.
+        with SummaryWriter(str(self.output / "logs"), filename_suffix=f".{time.time_ns()}") as writer:
             while self.epoch < self.config.training.epochs:
                 learning_rate = self.optimizer.param_groups[0]["lr"]
                 loss = self.train_epoch(writer)

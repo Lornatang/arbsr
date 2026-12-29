@@ -8,19 +8,20 @@ version = "0.1.0"
 description = "Scale-arbitrary image super-resolution with ArbSR RCAN"
 readme = "README.md"
 license = "Apache-2.0"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 dependencies = ["numpy>=1.23.1", "opencv-python>=4.6.0.66", "PyYAML>=6", "torch>=2.4"]
 
 [project.urls]
 Repository = "https://github.com/Lornatang/arbsr"
 
 [project.optional-dependencies]
-train = ["tensorboard"]
+train = ["tensorboardX>=2.6.5"]
 cpu = ["torch"]
 cu132 = ["torch"]
 legacy = ["scipy>=1.9.0"]
 
 [tool.uv]
+constraint-dependencies = ["filelock>=4.3.0"]
 conflicts = [[{ extra = "cpu" }, { extra = "cu132" }]]
 
 [tool.uv.sources]
@@ -50,7 +51,7 @@ testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 150
-target-version = "py310"
+target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "E501", "F", "I", "B", "N801", "N802", "D"]
@@ -61,6 +62,7 @@ ignore = ["D100", "D104"]
 convention = "google"
 
 [tool.mypy]
+python_version = "3.12"
 ignore_missing_imports = true
 check_untyped_defs = true
 warn_unused_ignores = true

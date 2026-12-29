@@ -5,7 +5,7 @@ This project implements [Learning A Single Network for Scale-Arbitrary Super-Res
 
 ## Install
 
-Use Python 3.10 or later. These commands use Python 3.13 and the locked CPU environment.
+Use Python 3.12 or later. These commands use Python 3.13 and the locked CPU environment.
 For CUDA 13.2, replace `--extra cpu` with `--extra cu132`.
 
 ```bash
@@ -14,7 +14,7 @@ uv run --no-sync arbsr --help
 ```
 
 For pip, install the appropriate PyTorch build first and run `python -m pip install ".[train]"`.
-The training extra installs TensorBoard. Inference only needs the base package.
+The training extra installs tensorboardX for TensorBoard-compatible scalar logs. Inference only needs the base package.
 
 ## Quick start with the authors' weights
 

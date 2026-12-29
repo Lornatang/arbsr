@@ -36,6 +36,7 @@ def test_resume_reproduces_continuous_training(experiment, tmp_path):
         else:
             assert actual[key] == value
     assert actual["updates"] == 4
+    assert len(list((resumed.parent / "logs").glob("events.out.tfevents.*"))) == 2
     assert len((resumed.parent / "history.csv").read_text().splitlines()) == 3
     scores = evaluate(full, resumed, device="cpu", output=tmp_path / "images")
     assert scores == (actual["history"][-1]["psnr"], actual["history"][-1]["ssim"])

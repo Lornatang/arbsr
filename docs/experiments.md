@@ -35,7 +35,7 @@ Training uses one device. Set `--device cpu` or `--device cuda:0` to override au
 - `--resume` restores a full archive. Supply a larger total epoch target and preserve the data, model, device and training settings.
   Legacy full archives restore available components with a warning because they lack random streams, scaler and dataset identity.
 - `last.pth.tar` is atomically replaced every epoch before the archive in `epochs/`, `best.pth.tar` (if selected)
-  and `history.csv`. TensorBoard events go in `logs/`. At completion, `model.pth.tar` exports the last base network without optimizer state.
+  and `history.csv`. tensorboardX writes scalar events in `logs/` for an external TensorBoard viewer. At completion, `model.pth.tar` exports the last base network without optimizer state.
 - Reproducibility tests compare every state at a CPU epoch boundary. GPU kernel choices can affect results.
   The run fingerprint hashes filenames and contents at startup. Identical files across training and evaluation are rejected.
 
