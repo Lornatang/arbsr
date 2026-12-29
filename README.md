@@ -1,93 +1,187 @@
-# ArbSR-PyTorch
+# ArbSR
 
-ArbSR uses one RCAN network for integer, fractional and asymmetric super-resolution.
-This project implements [Learning A Single Network for Scale-Arbitrary Super-Resolution (ICCV 2021)](https://longguangwang.github.io/Project/ArbSR/) in PyTorch.
+Train ArbRCAN and upscale RGB images with a single PyTorch model for integer, fractional and asymmetric scales.
+The network follows the scale-aware feature adaptation and upsampling design from [Wang et al.][paper].
+Use the [authors' pretrained weights][weights] for prediction, evaluation or fine-tuning.
 
-## Install
+[Pretrained models][weights] · [Datasets](#datasets) · [Experiment guide](docs/experiments.md) · [Development](CONTRIBUTING.md)
+· [Code organization](CONTRIBUTING.md#code-organization)
 
-Use Python 3.12 or later. These commands use Python 3.13 and the locked CPU environment.
-For CUDA 13.2, replace `--extra cpu` with `--extra cu132`.
+## Quick start
 
-```bash
-uv sync --locked --python 3.13 --extra cpu --extra train
-uv run --no-sync arbsr --help
+We recommend **Python 3.13**. The minimum version is Python 3.12.
+The project pins PyTorch 2.16.0. See [installation with uv](CONTRIBUTING.md) for locked CPU and CUDA environments.
+If you already have a checkout, start at the installation step in the project root.
+The installation includes the `arbsr` command. You can also use `python -m arbsr`.
+
+```shell
+git clone https://github.com/Lornatang/arbsr.git
+cd arbsr
+python -m pip install -e .
+arbsr download
+arbsr predict --input assets/119082.png --output results/119082-x4.png
 ```
 
-For pip, install the appropriate PyTorch build first and run `python -m pip install ".[train]"`.
-The training extra installs tensorboardX for TensorBoard-compatible scalar logs. Inference only needs the base package.
+| Input | ArbRCAN 4× | ArbRCAN 2.5× wide, 3× high |
+| :---: | :---: | :---: |
+| <img src="assets/119082.png" width="240" alt="Input at 120 by 78 pixels"> | <img src="assets/sr_119082.png" width="240" alt="ArbRCAN output at 480 by 312 pixels"> | <img src="assets/sr_119082_w2.5_h3.png" width="240" alt="ArbRCAN output at 300 by 234 pixels"> |
 
-## Quick start with the authors' weights
+Prediction selects CUDA when available. Use `--device cpu` for the CPU or `--device cuda:1` to select a GPU.
+Prediction and evaluation use FP32. Pass `--width` for a uniform factor or set both factors independently.
+A folder processes one image at a time and preserves filenames.
 
-Download [model_150.pt](https://github.com/SYSU-SAIL/ArbSR/blob/e4f3000d839274c4267a53cf24120d61dae8104d/experiment/ArbRCAN/model/model_150.pt)
-into `results/pretrained_models/`. The converter verifies the exact upstream SHA-256 before reading the PyTorch 1.1 archive.
-
-```bash
-uv run --no-sync arbsr convert-official results/pretrained_models/model_150.pt
-uv run --no-sync arbsr predict --weights results/pretrained_models/ArbRCAN-official-150.pth.tar --input figure/119082_lr.png --output results/example.png --width 4 --height 4
+```shell
+arbsr predict --input assets/119082.png --output results/119082-asymmetric.png --width 2.5 --height 3
+arbsr predict --input images --output results/upscaled --width 2
 ```
 
-Use `--width 2.5 --height 3` for independent horizontal and vertical scales.
-The model accepts normalized RGB tensors in NCHW order.
+## Model weights
+
+[SYSU-SAIL][upstream] publishes one ArbRCAN checkpoint for multiple scales.
+`arbsr download` verifies the file against the [packaged SHA-256 manifest](arbsr/SHA256SUMS) and reuses verified local copies.
+Prediction and evaluation load the original file directly.
+
+| Network | Weights | Default location |
+| --- | --- | --- |
+| ArbRCAN | [Epoch 150][weights] | `results/pretrained_models/model_150.pt` |
+
+Keep the filename `model_150.pt` when supplying the official checkpoint from another directory.
+Use `--weights` to select a different path or an export from a training run.
+
+## Datasets
+
+Training reads high-resolution DIV2K patches. Evaluation reads paired ground truth (GT) and low-resolution (LR) images.
+The [experiment guide](docs/experiments.md#inputs) covers downloads, directory layout and custom datasets.
+
+| Source | Split | Use |
+| --- | --- | --- |
+| [DIV2K][div2k] | Training HR | Training patches with independent width and height scales |
+| Set5 | 5 bicubic pairs per scale | Default validation and evaluation at 4× |
+| Set14 | 14 bicubic pairs per scale | Additional evaluation |
+| BSDS100 | 100 bicubic pairs per scale | Additional evaluation |
+
+The default recipe expects matching filenames under `datasets/Set5/x4/gt/` and `datasets/Set5/x4/lr/`.
+For prediction, you only need the weights and an input image.
+
+## Evaluate
+
+Use the built-in `arbrcan` recipe or pass the path to a custom YAML file.
+The [recipe](arbsr/configs/arbrcan.yaml) ships with the Python package. The CLI and Python API use the same loader.
+
+```shell
+arbsr download
+arbsr evaluate --config arbrcan
+arbsr evaluate --config arbrcan --output results/evaluation
+```
+
+The command prints mean PSNR and SSIM. To change the benchmark or scale, set `data.gt`, `data.lr` and `data.scale`
+together as shown in the [evaluation guide](docs/experiments.md#evaluation-protocol).
+
+### Benchmark results
+
+We evaluated the [official ArbRCAN weights][weights] on full images in FP32 without self-ensemble.
+At 2×, 3× and 4×, we cropped 2, 3 and 4 pixels respectively from each edge before computing PSNR and SSIM
+on the BT.601 Y channel. Scores are per-image averages over the local bicubic pairs for each benchmark.
+
+| Model | Scale | Set5 PSNR (dB) | Set5 SSIM | Set14 PSNR (dB) | Set14 SSIM | BSDS100 PSNR (dB) | BSDS100 SSIM |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| ArbRCAN | 2× | 38.28 | 0.9616 | 34.09 | 0.9218 | 32.39 | 0.9023 |
+| ArbRCAN | 3× | 34.79 | 0.9305 | 30.63 | 0.8480 | 29.32 | 0.8111 |
+| ArbRCAN | 4× | 32.52 | 0.8985 | 28.85 | 0.7884 | 27.75 | 0.7433 |
+
+## Train
+
+Place DIV2K training images in `datasets/DIV2K/original/DIV2K_train_HR/` and prepare the Set5 pairs above.
+Run `arbsr prepare` once to extract patches into a new directory.
+
+```shell
+python -m pip install -e ".[train]"
+arbsr prepare
+arbsr train --config arbrcan
+```
+
+| Model | Epochs | Learning rate | Objective |
+| --- | ---: | --- | --- |
+| ArbRCAN | 1,000 | 1e-4, halved every 200 epochs | Pixel L1 |
+
+This recipe trains directly on DIV2K. The paper also describes knowledge transfer from scale-specific teachers.
+To fine-tune the official model, start a new run with the downloaded weights.
+
+```shell
+arbsr download
+arbsr train --config arbrcan --initial-weights results/pretrained_models/model_150.pt
+```
+
+Each epoch evaluates the current network on Set5. Both PSNR and SSIM must exceed their previous maxima
+to replace `best.pt`. Use `model.pt` for the latest network and [`last.pt` for resuming training](docs/experiments.md#resume).
+
+## Python API
+
+Public classes and helpers are available from the top-level `arbsr` package.
+
+### Prediction
+
+`Predictor` loads the weights once and reuses the model for files, folders and arrays.
 
 ```python
-from pathlib import Path
-from arbsr import predict
+import cv2
+from arbsr import Predictor
 
-predict(Path("results/pretrained_models/ArbRCAN-official-150.pth.tar"), Path("figure/119082_lr.png"), Path("results/example.png"), 2.5, 3.0)
+predictor = Predictor("results/pretrained_models/model_150.pt", device="auto", width=2.5, height=3)
+predictor.predict("assets/119082.png", "results/119082-asymmetric.png")
+predictor.predict("images", "results/upscaled")
+
+image = cv2.imread("assets/119082.png")
+result = predictor(image)
 ```
 
-The original project weights remain available from [Google Drive](https://drive.google.com/file/d/1OD8UP_27ZopqB-Ycpr1RoevFMMDmpCTx/view)
-and [Baidu Drive](https://pan.baidu.com/s/1yNs4rqIb004-NKEdKBJtYg?pwd=llot).
-For compatibility, omitting `--weights` selects
-`results/pretrained_models/ArbSR_RCAN_x1_x4-DIV2K-8c206342.pth.tar`.
-The tracked [input](figure/119082_lr.png) and [old output](figure/119082_sr.png) illustrate this earlier checkpoint.
+- `device` accepts `"auto"`, `"cpu"` or a CUDA device such as `"cuda:0"`.
+- `width` defaults to 4. Omitting `height` applies the same scale to both axes.
+- `predictor(image)` accepts and returns OpenCV-style NumPy arrays (`uint8`, HWC, BGR).
 
-## Evaluate, train and resume
+### Evaluation
 
-Follow [data preparation](data/README.md). Run commands from the repository root.
+`evaluate()` scores the configured image pairs. Pass `weights` to score a training export or `output` to save predictions.
 
-```bash
-uv run --no-sync arbsr evaluate --weights results/pretrained_models/ArbRCAN-official-150.pth.tar --output results/test/official
-uv run --no-sync arbsr train --epochs 1 --output results/run
-uv run --no-sync arbsr train --epochs 2 --output results/run --resume results/run/last.pth.tar
+```python
+from arbsr import evaluate
+
+scores = evaluate("arbrcan", device="auto")
+print(scores.psnr, scores.ssim)
 ```
 
-Use `--config path/to/experiment.yaml` to override fields from the [packaged recipe](arbsr/configs/arbsr-rcan.yaml).
-The `train.py`, `test.py` and `inference.py` launchers delegate to the same CLI. There is no global mode to edit.
-See [experiment details and local results](docs/experiments.md) and [development](docs/development.md).
+### Training
 
-## Contributing
+`train()` accepts a recipe name, a YAML path or a `Config` object and returns the run directory.
 
-If you find a bug, create a GitHub issue, or even better, submit a pull request. Similarly, if you have questions,
-simply post them as GitHub issues.
+```python
+from dataclasses import replace
 
-I look forward to seeing what the community does with these models!
+from arbsr import load_config, train
 
-## Credit
+if __name__ == "__main__":
+    base = load_config("arbrcan")
+    config = replace(base, training=replace(base.training, epochs=5, batch_size=8))
+    run_dir = train(config, device="auto")
+```
 
-### Learning A Single Network for Scale-Arbitrary Super-Resolution
+See the [experiment guide](docs/experiments.md) for run artifacts, resume rules and TensorBoard.
 
-_Longguang Wang, Yingqian Wang, Zaiping Lin, Jungang Yang, Wei An, Yulan Guo_ <br>
-
-**Abstract** <br>
-Recently, the performance of single image super-resolution (SR) has been significantly improved with powerful networks.
-However, these networks are developed for image SR with a single specific integer scale (e.g., x2;x3,x4), and cannot be
-used for non-integer and asymmetric SR. In this paper, we propose to learn a scale-arbitrary image SR network from
-scale-specific networks. Specifically, we propose a plug-in module for existing SR networks to perform scale-arbitrary
-SR, which consists of multiple scale-aware feature adaption blocks and a scale-aware upsampling layer. Moreover, we
-introduce a scale-aware knowledge transfer paradigm to transfer knowledge from scale-specific networks to the
-scale-arbitrary network. Our plug-in module can be easily adapted to existing networks to achieve scale-arbitrary SR.
-These networks plugged with our module can achieve promising results for non-integer and asymmetric SR while maintaining
-state-of-the-art performance for SR with integer scale factors. Besides, the additional computational and memory cost of
-our module is very small.
-
-[[Paper]](https://openaccess.thecvf.com/content/ICCV2021/papers/Wang_Learning_a_Single_Network_for_Scale-Arbitrary_Super-Resolution_ICCV_2021_paper.pdf) [[Code]](https://github.com/The-Learning-And-Vision-Atelier-LAVA/ArbSR)
+## Citation
 
 ```bibtex
-@InProceedings{Wang2020Learning,
-  title={Learning A Single Network for Scale-Arbitrary Super-Resolution},
-  author={Longguang Wang, Yingqian Wang, Zaiping Lin, Jungang Yang, Wei An, and Yulan Guo},
-  booktitle={ICCV},
-  year={2021}
+@inproceedings{wang2021arbsr,
+  author = {Longguang Wang and Yingqian Wang and Zaiping Lin and Jungang Yang and Wei An and Yulan Guo},
+  title = {Learning a Single Network for Scale-Arbitrary Super-Resolution},
+  booktitle = {IEEE/CVF International Conference on Computer Vision},
+  year = {2021}
 }
 ```
+
+The project is distributed under the [Apache License 2.0](LICENSE). See the [upstream MIT license](LICENSE-ArbSR)
+for the original [ArbSR implementation][upstream].
+
+[paper]: https://arxiv.org/abs/2004.03791
+[upstream]: https://github.com/SYSU-SAIL/ArbSR
+[weights]: https://github.com/SYSU-SAIL/ArbSR/blob/e4f3000d839274c4267a53cf24120d61dae8104d/experiment/ArbRCAN/model/model_150.pt
+[div2k]: https://data.vision.ee.ethz.ch/cvl/DIV2K/

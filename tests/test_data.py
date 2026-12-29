@@ -11,14 +11,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-import argparse
 
 import cv2
 import numpy as np
 import pytest
 
-from dataset import TestImageDataset as PairedDataset
-from scripts.prepare_dataset import main
+from arbsr.data.dataset import PairedDataset
+from arbsr.data.prepare import prepare
 
 
 def test_pairs_reject_different_names(tmp_path):
@@ -38,7 +37,7 @@ def test_prepare_preserves_existing_files(tmp_path):
     marker = output / "marker"
     marker.write_bytes(b"keep")
     with pytest.raises((FileExistsError, FileNotFoundError, ValueError)):
-        main(argparse.Namespace(output_dir=output, images_dir=tmp_path / "missing", image_size=8, step=4, num_workers=1))
+        prepare(tmp_path / "missing", output, 8, 4, 1)
     assert marker.read_bytes() == b"keep"
 
 
@@ -61,7 +60,7 @@ def test_sample_batch_shared_crop_and_quantization(monkeypatch):
     """Check width-first scales, common crop offsets and 8-bit rounding."""
     import torch
 
-    from arbsr.data import sample_batch
+    from arbsr.data.dataset import sample_batch
 
     choices = iter([1.5, 2.0])
     monkeypatch.setattr("random.choice", lambda _: next(choices))
@@ -77,8 +76,6 @@ def test_sample_batch_shared_crop_and_quantization(monkeypatch):
 
 def test_prepare_publishes_only_complete_directories(tmp_path):
     """Propagate worker errors, preserve dotted stems and avoid partial datasets."""
-    from scripts.prepare_dataset import prepare
-
     raw = tmp_path / "raw"
     raw.mkdir()
     cv2.imwrite(str(raw / "a.b.png"), np.zeros((12, 12, 3), np.uint8))

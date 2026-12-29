@@ -14,14 +14,30 @@
 from importlib import import_module
 from typing import Any
 
-from .config import Config, load_config
-
-__all__ = ["Config", "load_config", "ArbSRRCAN", "arbsr_rcan", "evaluate", "predict", "train"]
+_EXPORTS = {
+    "Config": "config",
+    "load_config": "config",
+    "train": "engine.trainer",
+    "evaluate": "engine.evaluator",
+    "Predictor": "engine.predictor",
+}
+__all__ = list(_EXPORTS)
 
 
 def __getattr__(name: str) -> Any:
-    """Load only the requested PyTorch components."""
-    modules = {"ArbSRRCAN": "model", "arbsr_rcan": "model", "evaluate": "evaluation", "predict": "evaluation", "train": "trainer"}
-    if name not in modules:
-        raise AttributeError(name)
-    return getattr(import_module(f".{modules[name]}", __name__), name)
+    """Import public API names lazily.
+
+    Args:
+        name (str): Requested attribute name.
+
+    Returns:
+        Any: Public API object.
+
+    Raises:
+        AttributeError: If the name is not exported.
+    """
+    if name not in _EXPORTS:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(import_module(f".{_EXPORTS[name]}", __name__), name)
+    globals()[name] = value
+    return value

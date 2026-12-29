@@ -12,62 +12,60 @@
 # limitations under the License.
 # ==============================================================================
 import argparse
-from dataclasses import replace
+import json
 from pathlib import Path
-from typing import Sequence
 
-from .config import WEIGHTS, load_config
+from .config import WEIGHTS
+from .utils.files import download_weights
 
 
-def main(argv: Sequence[str] | None = None) -> None:
+def main(argv: list[str] | None = None) -> None:
     """Parse commands without importing PyTorch or TensorBoard for help."""
-    parser = argparse.ArgumentParser(prog="arbsr", description="Scale-arbitrary super-resolution with ArbSR RCAN.")
-    commands = parser.add_subparsers(dest="command", required=True)
-    conversion = commands.add_parser("convert-official", help="Convert the original SYSU-SAIL epoch-150 archive.")
-    conversion.add_argument("source", type=Path)
-    conversion.add_argument("--output", type=Path, default=WEIGHTS.with_name("ArbRCAN-official-150.pth.tar"))
-    training = commands.add_parser("train", help="Train or resume an experiment.")
-    evaluation = commands.add_parser("evaluate", help="Score paired LR/GT images.")
-    prediction = commands.add_parser("predict", help="Reconstruct a single image.")
+    parser = argparse.ArgumentParser(prog="arbsr", description="Scale-arbitrary image super-resolution in PyTorch")
+    commands = parser.add_subparsers(dest="task", required=True)
+    commands.add_parser("download", help="Download and verify the official ArbRCAN weights")
+    prepare = commands.add_parser("prepare", help="Extract training patches from high-resolution images")
+    prepare.add_argument("--input", type=Path, default=Path("datasets/DIV2K/original/DIV2K_train_HR"))
+    prepare.add_argument("--output", type=Path, default=Path("datasets/DIV2K/ArbSR/train"))
+    prepare.add_argument("--size", type=int, default=544)
+    prepare.add_argument("--step", type=int, default=272)
+    prepare.add_argument("--workers", type=int, default=4)
+    training = commands.add_parser("train", help="Train or resume a model")
+    evaluation = commands.add_parser("evaluate", help="Score paired LR and GT images")
+    prediction = commands.add_parser("predict", help="Upscale a file or image directory")
+    for command in (training, evaluation, prediction):
+        command.add_argument("--device", default="auto", help="auto, cpu or a CUDA device such as cuda:0")
     for command in (training, evaluation):
-        command.add_argument("--config", type=Path, help="YAML overrides for the built-in recipe.")
-        command.add_argument("--device", default="auto", help="auto, cpu, cuda or cuda:N")
-        command.add_argument("--output", type=Path, help="Training run directory or optional prediction directory.")
-    training.add_argument("--epochs", type=int, help="Total target epochs, including completed ones.")
+        command.add_argument("--config", type=Path, default=Path("arbrcan"), help="Built-in recipe name or YAML path")
     start = training.add_mutually_exclusive_group()
-    start.add_argument("--initial-weights", type=Path, help="Load model weights and start a new optimizer.")
-    start.add_argument("--resume", type=Path, help="Restore a full training checkpoint.")
+    start.add_argument("--resume", type=Path, help="Continue a run from last.pt")
+    start.add_argument("--initial-weights", type=Path, help="Start a new run from pretrained weights")
     for command in (evaluation, prediction):
-        command.add_argument("--weights", "--model_weights_path", type=Path, default=WEIGHTS)
-    prediction.add_argument("--device", "--device_type", default="cpu")
-    prediction.add_argument("--model_arch_name", choices=["arbsr_rcan"], default="arbsr_rcan", help=argparse.SUPPRESS)
-    prediction.add_argument("--input", "--inputs_path", type=Path, default=Path("figure/119082_lr.png"))
-    prediction.add_argument("--output", "--output_path", type=Path, default=Path("results/119082_sr.png"))
-    prediction.add_argument("--width", "--width_upscale_factor", type=float, default=4.0)
-    prediction.add_argument("--height", "--height_upscale_factor", type=float, default=4.0)
+        command.add_argument("--weights", type=Path, default=WEIGHTS, help="Official model_150.pt or trained model export")
+    evaluation.add_argument("--output", type=Path, help="Save the predictions used for evaluation")
+    prediction.add_argument("--input", type=Path, required=True, help="Source file or directory")
+    prediction.add_argument("--output", type=Path, required=True, help="Destination file or directory")
+    prediction.add_argument("--width", type=float, default=4, help="Horizontal scale factor (default: 4)")
+    prediction.add_argument("--height", type=float, help="Vertical scale factor (defaults to the horizontal factor)")
     args = parser.parse_args(argv)
-    if args.command == "convert-official":
-        from .official import convert_official
+    if args.task == "download":
+        print(download_weights())
+    elif args.task == "prepare":
+        from .data.prepare import prepare as extract_patches
 
-        print(convert_official(args.source, args.output))
-        return
-    if args.command == "predict":
-        from .evaluation import predict
+        print(extract_patches(args.input, args.output, args.size, args.step, args.workers))
+    elif args.task == "train":
+        from .engine.trainer import train
 
-        print(predict(args.weights, args.input, args.output, args.width, args.height, device=args.device))
-        return
+        print(train(args.config, device=args.device, resume=args.resume, initial_weights=args.initial_weights))
+    elif args.task == "evaluate":
+        from .engine.evaluator import evaluate
 
-    config = load_config(args.config)
-    if args.command == "evaluate":
-        from .evaluation import evaluate
-
-        scores = evaluate(config, args.weights, device=args.device, output=args.output)
-        print(f"PSNR {scores.psnr:.4f} dB\nSSIM {scores.ssim:.6f}")
+        scores = evaluate(args.config, weights=args.weights, device=args.device, output=args.output)
+        print(json.dumps(scores._asdict(), indent=2))
     else:
-        from .trainer import train
+        from .engine.predictor import Predictor
 
-        if args.epochs is not None:
-            config = replace(config, training=replace(config.training, epochs=args.epochs))
-        if args.output:
-            config = replace(config, output=str(args.output))
-        print(train(config, device=args.device, initial_weights=args.initial_weights, resume=args.resume))
+        predictor = Predictor(args.weights, args.device, width=args.width, height=args.height)
+        predictor.predict(args.input, args.output)
+        print(args.output)

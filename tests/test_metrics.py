@@ -16,7 +16,7 @@ import math
 import pytest
 import torch
 
-from arbsr.metrics import PSNR, SSIM
+from arbsr.metrics.quality import PSNR, SSIM
 
 
 @pytest.mark.parametrize("y_only", [True, False])

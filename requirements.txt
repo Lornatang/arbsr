@@ -1,2 +1,0 @@
-# Install the checkout with training and legacy scientific helpers.
-.[train,legacy]

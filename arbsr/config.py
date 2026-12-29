@@ -18,8 +18,8 @@ from typing import Any
 
 import yaml
 
-RECIPE = Path(__file__).parent / "configs" / "arbsr-rcan.yaml"
-WEIGHTS = Path("results/pretrained_models/ArbSR_RCAN_x1_x4-DIV2K-8c206342.pth.tar")
+RECIPE = Path(__file__).parent / "configs" / "arbrcan.yaml"
+WEIGHTS = Path("results/pretrained_models/model_150.pt")
 
 
 def _integer(name: str, value: int, minimum: int = 1) -> None:
@@ -44,28 +44,18 @@ def _path(name: str, value: str) -> None:
 class ModelConfig:
     """Describe the architecture encoded by a set of weights."""
 
-    in_channels: int
-    out_channels: int
     channels: int
     num_rcab: int
     num_rg: int
     reduce_channels: int
-    bias: bool
     num_experts: int
-    official: bool = False
 
     def __post_init__(self) -> None:
         """Check the RGB pipeline and bottleneck dimensions."""
-        for key in ("in_channels", "out_channels", "channels", "num_rcab", "num_rg", "reduce_channels", "num_experts"):
+        for key in ("channels", "num_rcab", "num_rg", "reduce_channels", "num_experts"):
             _integer(f"model.{key}", getattr(self, key))
-        if self.in_channels != 3 or self.out_channels != 3:
-            raise ValueError("model.in_channels and out_channels must be 3 for RGB")
         if self.channels < max(8, self.reduce_channels):
             raise ValueError("model.channels must be >= 8 and >= model.reduce_channels")
-        if type(self.official) is not bool:
-            raise ValueError("model.official must be boolean")
-        if type(self.bias) is not bool:
-            raise ValueError("model.bias must be boolean")
 
 
 @dataclass(frozen=True)
@@ -156,10 +146,12 @@ class Config:
         _path("output", self.output)
 
 
-def load_config(path: str | Path | None = None) -> Config:
+def load_config(path: str | Path | Config = "arbrcan") -> Config:
     """Load the packaged recipe and optionally override individual YAML fields."""
+    if isinstance(path, Config):
+        return path
     values: dict[str, Any] = yaml.safe_load(RECIPE.read_text(encoding="utf-8"))
-    if path is not None:
+    if Path(path) != Path("arbrcan"):
         overrides = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
         if not isinstance(overrides, dict):
             raise ValueError("Expected a YAML mapping")

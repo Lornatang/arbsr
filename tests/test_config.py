@@ -56,8 +56,8 @@ def test_recipe_rejects_invalid_values(setting, field, tmp_path):
         load_config(path)
 
 
-@pytest.mark.parametrize("entry", [["-m", "arbsr"], ["train.py"], ["test.py"], ["inference.py"]])
+@pytest.mark.parametrize("entry", [[], ["download"], ["prepare"], ["train"], ["evaluate"], ["predict"]])
 def test_cli_help(entry):
-    """Support package and source checkout entry points."""
-    result = subprocess.run([sys.executable, *entry, "--help"], capture_output=True, text=True, check=True)
+    """Keep every subcommand discoverable through the package entry point."""
+    result = subprocess.run([sys.executable, "-m", "arbsr", *entry, "--help"], capture_output=True, text=True, check=True)
     assert "usage: arbsr" in result.stdout

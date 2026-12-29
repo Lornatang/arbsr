@@ -5,20 +5,25 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "arbsr-pytorch"
 version = "0.1.0"
-description = "Scale-arbitrary image super-resolution with ArbSR RCAN"
+description = "Scale-arbitrary image super-resolution with ArbRCAN"
 readme = "README.md"
 license = "Apache-2.0"
+license-files = ["LICENSE", "LICENSE-ArbSR"]
 requires-python = ">=3.12"
-dependencies = ["numpy>=1.23.1", "opencv-python>=4.6.0.66", "PyYAML>=6", "torch>=2.4"]
+dependencies = ["numpy>=1.23.1", "opencv-python>=4.6.0.66", "PyYAML>=6", "torch==2.16.0"]
 
 [project.urls]
 Repository = "https://github.com/Lornatang/arbsr"
+Documentation = "https://github.com/Lornatang/arbsr/blob/main/docs/experiments.md"
+Issues = "https://github.com/Lornatang/arbsr/issues"
+
+[project.scripts]
+arbsr = "arbsr.cli:main"
 
 [project.optional-dependencies]
 train = ["tensorboardX>=2.6.5"]
 cpu = ["torch"]
 cu132 = ["torch"]
-legacy = ["scipy>=1.9.0"]
 
 [tool.uv]
 constraint-dependencies = ["filelock>=4.3.0"]
@@ -41,21 +46,39 @@ url = "https://download.pytorch.org/whl/cu132"
 explicit = true
 
 [dependency-groups]
-dev = ["build", "mypy", "pytest", "ruff", "types-PyYAML"]
+build = ["build==1.6.1", "PyYAML"]
+lint = ["ruff==0.17.8"]
+test = ["pytest==9.2.0"]
+type-check = ["mypy==2.5.0", "types-PyYAML==6.0.12.20261226"]
+uv = ["uv==0.14.0"]
+dev = [
+    { include-group = "build" },
+    { include-group = "lint" },
+    { include-group = "test" },
+    { include-group = "type-check" },
+    { include-group = "uv" },
+    "pre-commit==4.7.0",
+    "pytest-cov==7.1.0",
+]
+
+[tool.setuptools.package-data]
+arbsr = ["SHA256SUMS", "configs/*.yaml"]
 
 [tool.setuptools.packages.find]
+namespaces = true
 include = ["arbsr", "arbsr.*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-ra"
+pythonpath = ["."]
 
 [tool.ruff]
-line-length = 150
 target-version = "py312"
+line-length = 150
 
 [tool.ruff.lint]
-select = ["E4", "E7", "E9", "E501", "F", "I", "B", "N801", "N802", "D"]
-
+select = ["E4", "E7", "E9", "E501", "F", "I", "B", "D", "N801", "N802"]
 ignore = ["D100", "D104"]
 
 [tool.ruff.lint.pydocstyle]
@@ -66,9 +89,3 @@ python_version = "3.12"
 ignore_missing_imports = true
 check_untyped_defs = true
 warn_unused_ignores = true
-
-[project.scripts]
-arbsr = "arbsr.cli:main"
-
-[tool.setuptools.package-data]
-arbsr = ["configs/*.yaml"]

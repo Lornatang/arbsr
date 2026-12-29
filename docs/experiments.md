@@ -1,73 +1,119 @@
-# Experiments
+# Running experiments
 
-## Recipe
+## Inputs
 
-Start from [arbsr-rcan.yaml](../arbsr/configs/arbsr-rcan.yaml). Relative paths resolve from the working directory.
-A partial YAML file can change just a few fields.
+Paths resolve from the current working directory. For the default recipe, create the following layout
+using the [DIV2K training split](https://data.vision.ee.ethz.ch/cvl/DIV2K/) and the Set5 bicubic pairs.
+The original dataset mirrors are available on [Google Drive](https://drive.google.com/drive/folders/1A6lzGeQrFMxPqJehK9s37ce-tPDj20mD?usp=sharing)
+and [Baidu Drive](https://pan.baidu.com/s/1o-8Ty_7q6DiS3ykLU09IVg?pwd=llot).
+
+```text
+datasets/
+  DIV2K/original/DIV2K_train_HR/0001.png
+  Set5/x4/gt/baby.png
+  Set5/x4/lr/baby.png
+  Set14/x3/gt/baboon.png
+  Set14/x3/lr/baboon.png
+```
+
+### Training and validation
+
+`arbsr prepare` extracts complete 544 × 544 training patches at stride 272. The default output is
+`datasets/DIV2K/ArbSR/train/`. The command requires a new destination and publishes it after all workers finish.
+If you already have suitable HR images, point `data.train` at that directory and skip preparation.
+
+To extract a separate DIV2K validation split, use a stride of 544.
+
+```shell
+arbsr prepare --input datasets/DIV2K/original/DIV2K_valid_HR --output datasets/DIV2K/ArbSR/valid --step 544
+```
+
+The training recipe uses only the training split and validates against Set5 after each epoch.
+Each GT filename must have exactly one LR match with the same name. The GT dimensions must be the LR
+dimensions multiplied by `data.scale`. Use separate input and output directories.
+
+## Recipes
+
+The [ArbRCAN recipe](../arbsr/configs/arbrcan.yaml) defines 10 residual groups, 20 residual channel attention blocks
+per group and 64 feature channels. A partial YAML file overrides individual settings. For a short experiment, save
+the following as `short.yaml` and run `arbsr train --config short.yaml`.
 
 ```yaml
-data:
-  train: data/DIV2K/ArbSR/train
-  gt: data/Set5/GTmod4
-  lr: data/Set5/LRbicx4
-  scale: 4
 training:
   workers: 0
   batch_size: 2
   epochs: 2
-output: results/short-run
+output: results/train/short
 ```
 
-The original recipe uses 10 groups of 20 RCABs with 64 features. For each image a square patch is cropped,
-rotated by 90, 180 or 270 degrees and independently flipped. Width and height factors are independently sampled per batch
-from 1.1 through 4.0 in steps of 0.1. The second crop is shared across the batch. Bicubic downsampling to 50×50
-uses PyTorch with `align_corners=False`, followed by rounding and clamping to 8-bit levels.
+Each image supplies a random square crop, a right-angle rotation and independent horizontal and vertical flips.
+For each batch, the training loop samples width and height factors independently from 1.1 to 4.0 in steps of 0.1.
+It selects one shared rectangle for all images, downsamples to 50 × 50 with PyTorch bicubic interpolation
+(`align_corners=False`) and quantizes LR pixels to 8-bit levels.
 
-Default training uses L1, Adam at 0.0001 and 1,000 epochs. StepLR halves the rate every 200 epochs.
-Set `training.step_size` explicitly for a different schedule. Changing the target epoch leaves the schedule intact.
-The historical EMA weights the current parameters by 0.99998. AMP runs on CUDA. An overflow skips Adam and EMA updates.
-Training uses one device. Set `--device cpu` or `--device cuda:0` to override automatic selection.
+### Training performance
 
-## Artifacts and recovery
+Adam starts at 0.0001. StepLR halves the rate every 200 epochs. Changing the target epoch leaves the schedule
+intact. Reduce `training.batch_size` or `training.lr_size` to save memory. Each epoch needs at least one full batch.
+Training runs on one device. Select `--device cpu` or `--device cuda:0` to override automatic selection.
+CUDA uses automatic mixed precision by default. A skipped Adam step also skips the moving average update.
 
-- `--initial-weights` strictly loads the model and starts a fresh optimizer, EMA and counters.
-  When initializing from converted official weights, set `model: {official: true}`.
-- `--resume` restores a full archive. Supply a larger total epoch target and preserve the data, model, device and training settings.
-  Legacy full archives restore available components with a warning because they lack random streams, scaler and dataset identity.
-- `last.pth.tar` is atomically replaced every epoch before the archive in `epochs/`, `best.pth.tar` (if selected)
-  and `history.csv`. tensorboardX writes scalar events in `logs/` for an external TensorBoard viewer. At completion, `model.pth.tar` exports the last base network without optimizer state.
-- Reproducibility tests compare every state at a CPU epoch boundary. GPU kernel choices can affect results.
-  The run fingerprint hashes filenames and contents at startup. Identical files across training and evaluation are rejected.
+### Checkpoint selection
 
-## Evaluation
+The training loop tracks a moving average with coefficient `training.ema_decay` on the current parameters.
+Validation and inference exports use the current network. A new best checkpoint requires both PSNR and SSIM
+to exceed their respective historical maxima in the same epoch. These are validation scores because they
+determine model selection.
 
-Training validation and standalone evaluation average per-image scores on the base model in FP32.
-They crop the scale in pixels from all sides and use BT.601 limited-range Y by default.
-PSNR uses float64 0–255 intensities with 1e-8 added to the squared error. SSIM uses a valid 11×11 Gaussian window with sigma 1.5.
-The CLI reports raw means without the old standalone display cap. Saving images truncates to uint8 after scoring.
-A best file is written only if both means strictly exceed their previous independent maxima, initialized to zero.
+## Artifacts
 
-### Local Set5 ×4 check
+New runs use `results/train/arbrcan/<timestamp>/` by default. Each epoch writes the following files.
 
-These local results use five matching pairs (baby, bird, butterfly, head and woman), PyTorch 2.16.0+cu132,
-FP32 and the protocol above. Bicubic uses PyTorch interpolation with `align_corners=False` and clamping to [0, 1].
-The LR image for woman is 86×57 (height × width). The mask path replicate-pads odd edges and trims the mask to the input size.
-
-| Method | PSNR (dB) | SSIM |
-| --- | ---: | ---: |
-| Original project archive | 25.8772 | 0.776922 |
-| Bicubic | 28.6348 | 0.813951 |
-| Converted SYSU-SAIL ArbRCAN epoch 150 | 32.5150 | 0.898521 |
-
-The authors' [test script](https://github.com/SYSU-SAIL/ArbSR/blob/e4f3000d839274c4267a53cf24120d61dae8104d/test.sh)
-selects epoch 150. The [model](https://github.com/SYSU-SAIL/ArbSR/blob/e4f3000d839274c4267a53cf24120d61dae8104d/model/arbrcan.py)
-uses 0–255 inputs, two learned RGB affine transformations and reciprocal height/width conditioning.
-The converter preserves all 1,970 entries. The converted model uses explicit PyTorch 1.1 grid alignment.
-Original project archives keep their 1,966 entries, [0, 1] convention and original routing order.
-
-| Source file | SHA-256 |
+| Artifact | Contents |
 | --- | --- |
-| [model_150.pt](https://github.com/SYSU-SAIL/ArbSR/blob/e4f3000d839274c4267a53cf24120d61dae8104d/experiment/ArbRCAN/model/model_150.pt) | `5236200af42ba91049306b028ebd968fc2862a9e58669389f5cd8b5167776bff` |
-| [ArbSR_RCAN_x1_x4-DIV2K-8c206342.pth.tar](https://drive.google.com/file/d/1OD8UP_27ZopqB-Ycpr1RoevFMMDmpCTx/view) | `1820cd9cf47b4abeb78cc26cbeeb17f99de1cbbfc5d7558a8a080ec866e47a41` |
+| `last.pt` | Model, moving average, optimizer, scheduler, AMP scaler, RNG states, data fingerprint, settings and history |
+| `model.pt` | Latest model parameters and architecture for prediction, evaluation and fine-tuning |
+| `best.pt` | Model export from the most recent epoch that improved both metrics |
+| `history.csv` | Epoch, successful updates, learning rate, mean L1, PSNR and SSIM |
+| `logs/` | TensorBoard scalar events |
 
-Use the complete digest for verification. The Google Drive filename suffix differs from the current SHA-256 prefix.
+The `train` extra includes the event writer. To inspect events, run `tensorboard --logdir results/train`
+in an environment with TensorBoard installed.
+
+## Resume
+
+After the first two epochs of the short experiment, change `training.epochs` in `short.yaml` to 4.
+Replace `RUN` with the timestamp of the existing run.
+
+```shell
+arbsr train --config short.yaml --resume results/train/short/RUN/last.pt
+arbsr evaluate --config short.yaml --weights results/train/short/RUN/model.pt
+```
+
+Resume restores the state at an epoch boundary and writes into the directory containing `last.pt`.
+The target epoch must exceed the saved epoch. Model dimensions, training settings, device and dataset
+contents must match. The logging interval may change. A failed validation leaves existing artifacts intact.
+
+To start with new optimizer and sampling state, supply `--initial-weights` instead of `--resume`.
+The official `model_150.pt` requires the default model dimensions. The loader checks its SHA-256
+before deserializing the original archive. Training exports use PyTorch's weights-only loader.
+
+## Evaluation protocol
+
+To reproduce the Set14 3× row, save this file as `set14-x3.yaml` and run
+`arbsr evaluate --config set14-x3.yaml` after `arbsr download`.
+
+```yaml
+data:
+  gt: datasets/Set14/x3/gt
+  lr: datasets/Set14/x3/lr
+  scale: 3
+```
+
+For the other [benchmark results](../README.md#benchmark-results), substitute Set5, Set14 or BSDS100 and the
+corresponding integer scale in both paths and `scale`. The table uses 5, 14 and 100 pairs respectively.
+Scores were measured on an NVIDIA GeForce RTX 2080 Ti with PyTorch 2.16.0 using full-image FP32 inference.
+Predictions stay in [0, 1] until scoring. The evaluator removes a border equal to the scale on each side,
+converts RGB to BT.601 Y and computes PSNR and SSIM before saving 8-bit images. SSIM uses an 11 × 11
+Gaussian window with standard deviation 1.5. Metrics are averaged per image. Set `data.y_only: false`
+for RGB scoring. Fractional and asymmetric prediction use `arbsr predict`.
