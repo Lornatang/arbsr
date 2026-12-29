@@ -129,7 +129,9 @@ class Trainer:
             raise ValueError("Training requires at least one full batch")
         self.settings = _settings(config, device, dataset, self.pairs)
         self.parameters = asdict(config.model)
-        self.model = load_model(initial_weights, device, config.model) if initial_weights else ArbSRRCAN(**self.parameters).to(device)
+        self.model = (
+            load_model(initial_weights, device, config.model, strict_config=True) if initial_weights else ArbSRRCAN(**self.parameters).to(device)
+        )
 
         def average(previous: torch.Tensor, current: torch.Tensor, count: torch.Tensor | int) -> torch.Tensor:
             """Preserve the original recipe's coefficient on the current model."""
@@ -253,6 +255,15 @@ class Trainer:
                 writer.add_scalar("Test/PSNR", scores.psnr, self.epoch)
                 writer.add_scalar("Test/SSIM", scores.ssim, self.epoch)
                 print(f"Epoch {self.epoch} PSNR {scores.psnr:.4f} dB SSIM {scores.ssim:.6f}")
+        save_checkpoint(
+            self.output / "model.pth.tar",
+            {
+                "kind": "arbsr.model.v1",
+                "architecture": "arbsr_rcan",
+                "parameters": self.parameters,
+                "state_dict": self.model.state_dict(),
+            },
+        )
         return self.output / "last.pth.tar"
 
 

@@ -23,6 +23,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     """Parse commands without importing PyTorch or TensorBoard for help."""
     parser = argparse.ArgumentParser(prog="arbsr", description="Scale-arbitrary super-resolution with ArbSR RCAN.")
     commands = parser.add_subparsers(dest="command", required=True)
+    conversion = commands.add_parser("convert-official", help="Convert the original SYSU-SAIL epoch-150 archive.")
+    conversion.add_argument("source", type=Path)
+    conversion.add_argument("--output", type=Path, default=WEIGHTS.with_name("ArbRCAN-official-150.pth.tar"))
     training = commands.add_parser("train", help="Train or resume an experiment.")
     evaluation = commands.add_parser("evaluate", help="Score paired LR/GT images.")
     prediction = commands.add_parser("predict", help="Reconstruct a single image.")
@@ -43,6 +46,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     prediction.add_argument("--width", "--width_upscale_factor", type=float, default=4.0)
     prediction.add_argument("--height", "--height_upscale_factor", type=float, default=4.0)
     args = parser.parse_args(argv)
+    if args.command == "convert-official":
+        from .official import convert_official
+
+        print(convert_official(args.source, args.output))
+        return
     if args.command == "predict":
         from .evaluation import predict
 

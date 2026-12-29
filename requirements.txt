@@ -1,6 +1,2 @@
-opencv-python>=4.6.0.66
-numpy>=1.23.1
-tqdm>=4.63.1
-torch>=1.12.1
-natsort>=8.1.0
-scipy>=1.9.0
+# Install the checkout with training and legacy scientific helpers.
+.[train,legacy]

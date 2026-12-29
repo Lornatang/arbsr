@@ -11,8 +11,21 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-import os
+from pathlib import Path
 
-# Prepare dataset
-os.system("python3 ./prepare_dataset.py --images_dir ../data/DIV2K/original/DIV2K_train_HR --output_dir ../data/DIV2K/ArbSR/train --image_size 544 --step 272 --num_workers 16")
-os.system("python3 ./prepare_dataset.py --images_dir ../data/DIV2K/original/DIV2K_valid_HR --output_dir ../data/DIV2K/ArbSR/valid --image_size 544 --step 544 --num_workers 16")
+if __package__:
+    from .prepare_dataset import prepare
+else:
+    from prepare_dataset import prepare
+
+
+def main() -> None:
+    """Prepare the original DIV2K splits relative to the checkout."""
+    root = Path(__file__).resolve().parents[1] / "data" / "DIV2K"
+    for split, step in (("train", 272), ("valid", 544)):
+        count = prepare(root / "original" / f"DIV2K_{split}_HR", root / "ArbSR" / split, 544, step, 16)
+        print(f"{split}: {count} patches")
+
+
+if __name__ == "__main__":
+    main()

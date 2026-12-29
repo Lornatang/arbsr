@@ -12,54 +12,61 @@
 # limitations under the License.
 # ==============================================================================
 import argparse
-import multiprocessing
-import os
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import cv2
-import numpy as np
-from tqdm import tqdm
 
 
-def main(args) -> None:
-    # Get all image paths
-    image_file_names = os.listdir(args.images_dir)
-    os.makedirs(args.output_dir, exist_ok=False)
+def prepare(images_dir: Path, output_dir: Path, image_size: int, step: int, num_workers: int) -> int:
+    """Publish a complete patch directory only after all workers succeed."""
+    if output_dir.exists():
+        raise FileExistsError(f"Choose a new output directory: {output_dir}")
+    if min(image_size, step, num_workers) < 1:
+        raise ValueError("image_size, step and num_workers must be positive")
+    inputs = sorted(
+        path for path in images_dir.iterdir() if path.is_file() and path.suffix.lower() in {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
+    )
+    if not inputs:
+        raise ValueError(f"No images in {images_dir}")
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output_dir.parent) as temp:
+        patches = Path(temp) / "patches"
+        patches.mkdir()
 
-    # Splitting images with multiple threads
-    progress_bar = tqdm(total=len(image_file_names), unit="image", desc="Prepare split image")
-    workers_pool = multiprocessing.Pool(args.num_workers)
-    for image_file_name in image_file_names:
-        workers_pool.apply_async(worker, args=(image_file_name, args), callback=lambda arg: progress_bar.update(1))
-    workers_pool.close()
-    workers_pool.join()
-    progress_bar.close()
+        def split(path: Path) -> int:
+            """Write numbered full-size patches for one source image."""
+            image = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+            if image is None:
+                raise ValueError(f"Cannot read {path}")
+            count = 0
+            for y in range(0, image.shape[0] - image_size + 1, step):
+                for x in range(0, image.shape[1] - image_size + 1, step):
+                    count += 1
+                    destination = patches / f"{path.stem}_{count:04d}{path.suffix}"
+                    if not cv2.imwrite(str(destination), image[y : y + image_size, x : x + image_size]):
+                        raise OSError(f"Cannot write {destination}")
+            return count
+
+        with ThreadPoolExecutor(max_workers=num_workers) as pool:
+            count = sum(pool.map(split, inputs))
+        if not count:
+            raise ValueError("All images are smaller than the patch size")
+        patches.rename(output_dir)
+    return count
 
 
-def worker(image_file_name, args) -> None:
-    image = cv2.imread(f"{args.images_dir}/{image_file_name}", cv2.IMREAD_UNCHANGED)
-
-    image_height, image_width = image.shape[0:2]
-
-    index = 1
-    if image_height >= args.image_size and image_width >= args.image_size:
-        for pos_y in range(0, image_height - args.image_size + 1, args.step):
-            for pos_x in range(0, image_width - args.image_size + 1, args.step):
-                # Crop
-                crop_image = image[pos_y: pos_y + args.image_size, pos_x:pos_x + args.image_size, ...]
-                crop_image = np.ascontiguousarray(crop_image)
-                # Save image
-                cv2.imwrite(f"{args.output_dir}/{image_file_name.split('.')[-2]}_{index:04d}.{image_file_name.split('.')[-1]}", crop_image)
-
-                index += 1
+def main(args: argparse.Namespace) -> None:
+    """Report the number of successfully generated patches."""
+    print(prepare(Path(args.images_dir), Path(args.output_dir), args.image_size, args.step, args.num_workers))
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Prepare database scripts.")
-    parser.add_argument("--images_dir", type=str, help="Path to input image directory.")
-    parser.add_argument("--output_dir", type=str, help="Path to generator image directory.")
-    parser.add_argument("--image_size", type=int, help="Low-resolution image size from raw image.")
-    parser.add_argument("--step", type=int, help="Crop image similar to sliding window.")
-    parser.add_argument("--num_workers", type=int, help="How many threads to open at the same time.")
-    args = parser.parse_args()
-
-    main(args)
+    parser = argparse.ArgumentParser(description="Extract non-padded image patches into a new directory.")
+    parser.add_argument("--images_dir", required=True, type=Path)
+    parser.add_argument("--output_dir", required=True, type=Path)
+    parser.add_argument("--image_size", required=True, type=int)
+    parser.add_argument("--step", required=True, type=int)
+    parser.add_argument("--num_workers", type=int, default=4)
+    main(parser.parse_args())

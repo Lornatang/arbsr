@@ -37,3 +37,30 @@ def test_model_scales_and_gradients(shape, scales, expected):
     y.mean().backward()
     assert x.grad.isfinite().all()
     assert all(p.grad.isfinite().all() for p in model.parameters())
+
+
+def test_conversion_rejects_unverified_bytes(tmp_path, monkeypatch):
+    """Reject modified archives before deserializing or replacing a destination."""
+    from arbsr.official import convert_official
+
+    source = tmp_path / "model_150.pt"
+    source.write_bytes(b"invalid")
+    output = tmp_path / "existing"
+    output.write_bytes(b"keep")
+    monkeypatch.setattr(torch, "load", lambda *args, **kwargs: pytest.fail("unexpected load"))
+    with pytest.raises(ValueError, match="SHA-256"):
+        convert_official(source, output)
+    assert output.read_bytes() == b"keep"
+
+
+def test_official_uses_reciprocal_height_first():
+    """Preserve the original checkpoint's scale convention and RGB affine transforms."""
+    model = arbsr_rcan(channels=8, reduce_channels=2, num_rcab=1, num_rg=1, official=True).eval()
+    seen = []
+    model.scale_aware_adaption[0].adaption.routing.register_forward_pre_hook(lambda module, args: seen.append(args[0]))
+    x = torch.rand(1, 3, 8, 10)
+    with torch.inference_mode():
+        result = model(x, 4, 2)
+    assert result.shape == (1, 3, 16, 40)
+    torch.testing.assert_close(seen[0], torch.tensor([[0.5, 0.25]]))
+    assert "sub_mean.weight" in model.state_dict() and "add_mean.bias" in model.state_dict()

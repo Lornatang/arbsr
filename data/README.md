@@ -1,65 +1,27 @@
-# Usage
+# Data preparation
 
-## Step1: Download datasets
+Use [Google Drive](https://drive.google.com/drive/folders/1A6lzGeQrFMxPqJehK9s37ce-tPDj20mD?usp=sharing)
+or [Baidu Drive](https://pan.baidu.com/s/1o-8Ty_7q6DiS3ykLU09IVg?pwd=llot) for the original datasets.
 
-Contains DIV2K, DIV8K, Flickr2K, OST, T91, Set5, Set14, BSDS100 and BSDS200, etc.
-
-- [Google Driver](https://drive.google.com/drive/folders/1A6lzGeQrFMxPqJehK9s37ce-tPDj20mD?usp=sharing)
-- [Baidu Driver](https://pan.baidu.com/s/1o-8Ty_7q6DiS3ykLU09IVg?pwd=llot)
-
-## Step2: Prepare the dataset in the following format
+Place DIV2K and the matched Set5 pairs under the project root.
 
 ```text
-# Train dataset struct
-- DIV2K
-    - original
-        - DIV2K_train_HR
-            - 001.png
-            - 002.png
-            ...
-        - DIV2K_valid_HR
-            - 801.png
-            - 802.png
-            ...
-
-# Test dataset struct
-- Set5
-    - GTmod12
-        - baby.png
-        - bird.png
-        - ...
-    - LRbicx4
-        - baby.png
-        - bird.png
-        - ...
+data/
+  DIV2K/original/DIV2K_train_HR/0001.png
+  DIV2K/original/DIV2K_valid_HR/0801.png
+  Set5/GTmod4/baby.png
+  Set5/LRbicx4/baby.png
 ```
 
-## Step3: Preprocess the train dataset
+Run `uv run --no-sync python scripts/run.py`. It extracts 544-pixel squares into
+`data/DIV2K/ArbSR/train` and `data/DIV2K/ArbSR/valid` with strides 272 and 544 respectively.
+Each split must have a new destination. Only complete patch sets are published.
+For training data alone, run
 
 ```bash
-cd <ArbSR-PyTorch-main>/scripts
-python run.py
+uv run --no-sync python scripts/prepare_dataset.py --images_dir data/DIV2K/original/DIV2K_train_HR --output_dir data/DIV2K/ArbSR/train --image_size 544 --step 272
 ```
 
-## Step4: Check that the final dataset directory schema is completely correct
-
-```text
-# Train dataset
-- DIV2K
-    - ArbSR
-        - train
-        - valid
-        - original
-
-# Test dataset
-- Set5
-    - GTmod12
-        - baby.png
-        - bird.png
-        - ...
-    - LRbicx4
-        - baby.png
-        - bird.png
-        - ...
-
-```
+The default recipe trains on DIV2K train and validates on Set5 each epoch. It does not mix in DIV2K valid.
+LR and GT filenames must match exactly. GT dimensions must equal LR dimensions multiplied by the evaluation scale.
+Override `data.gt`, `data.lr` and `data.scale` together when using other pairs or scales.

@@ -32,12 +32,23 @@ from arbsr.images import (
 )
 
 __all__ = [
-    "image_to_tensor", "tensor_to_image",
-    "image_resize", "preprocess_one_image",
-    "expand_y", "rgb_to_ycbcr", "bgr_to_ycbcr", "ycbcr_to_bgr", "ycbcr_to_rgb",
-    "rgb_to_ycbcr_torch", "bgr_to_ycbcr_torch",
-    "center_crop", "random_crop", "random_rotate", "random_vertically_flip", "random_horizontally_flip",
-    "random_crop_torch"
+    "image_to_tensor",
+    "tensor_to_image",
+    "image_resize",
+    "preprocess_one_image",
+    "expand_y",
+    "rgb_to_ycbcr",
+    "bgr_to_ycbcr",
+    "ycbcr_to_bgr",
+    "ycbcr_to_rgb",
+    "rgb_to_ycbcr_torch",
+    "bgr_to_ycbcr_torch",
+    "center_crop",
+    "random_crop",
+    "random_rotate",
+    "random_vertically_flip",
+    "random_horizontally_flip",
+    "random_crop_torch",
 ]
 
 
@@ -53,19 +64,17 @@ def _cubic(x: Any) -> Any:
 
     """
     absx = torch.abs(x)
-    absx2 = absx ** 2
-    absx3 = absx ** 3
-    return (1.5 * absx3 - 2.5 * absx2 + 1) * ((absx <= 1).type_as(absx)) + (
-            -0.5 * absx3 + 2.5 * absx2 - 4 * absx + 2) * (
-               ((absx > 1) * (absx <= 2)).type_as(absx))
+    absx2 = absx**2
+    absx3 = absx**3
+    return (1.5 * absx3 - 2.5 * absx2 + 1) * ((absx <= 1).type_as(absx)) + (-0.5 * absx3 + 2.5 * absx2 - 4 * absx + 2) * (
+        ((absx > 1) * (absx <= 2)).type_as(absx)
+    )
 
 
 # Code reference `https://github.com/xinntao/BasicSR/blob/master/basicsr/utils/matlab_functions.py`
-def _calculate_weights_indices(in_length: int,
-                               out_length: int,
-                               scale: float,
-                               kernel_width: int,
-                               antialiasing: bool) -> [np.ndarray, np.ndarray, int, int]:
+def _calculate_weights_indices(
+    in_length: int, out_length: int, scale: float, kernel_width: int, antialiasing: bool
+) -> [np.ndarray, np.ndarray, int, int]:
     """Implementation of `calculate_weights_indices` function in Matlab under Python language.
 
     Args:
@@ -104,8 +113,7 @@ def _calculate_weights_indices(in_length: int,
 
     # The indices of the input pixels involved in computing the k-th output
     # pixel are in row k of the indices matrix.
-    indices = left.view(out_length, 1).expand(out_length, p) + torch.linspace(0, p - 1, p).view(1, p).expand(
-        out_length, p)
+    indices = left.view(out_length, 1).expand(out_length, p) + torch.linspace(0, p - 1, p).view(1, p).expand(out_length, p)
 
     # The weights used to compute the k-th output pixel are in row k of the
     # weights matrix.
@@ -170,16 +178,8 @@ def image_resize(image: Any, scale_factor_list: list[float], antialiasing: bool 
     kernel_width = 4
 
     # get weights and indices
-    weights_h, indices_h, sym_len_hs, sym_len_he = _calculate_weights_indices(in_h,
-                                                                              out_h,
-                                                                              scale_factor_list[1],
-                                                                              kernel_width,
-                                                                              antialiasing)
-    weights_w, indices_w, sym_len_ws, sym_len_we = _calculate_weights_indices(in_w,
-                                                                              out_w,
-                                                                              scale_factor_list[0],
-                                                                              kernel_width,
-                                                                              antialiasing)
+    weights_h, indices_h, sym_len_hs, sym_len_he = _calculate_weights_indices(in_h, out_h, scale_factor_list[1], kernel_width, antialiasing)
+    weights_w, indices_w, sym_len_ws, sym_len_we = _calculate_weights_indices(in_w, out_w, scale_factor_list[0], kernel_width, antialiasing)
     # process H dimension
     # symmetric copying
     img_aug = torch.FloatTensor(in_c, in_h + sym_len_hs + sym_len_he, in_w)
@@ -200,7 +200,7 @@ def image_resize(image: Any, scale_factor_list: list[float], antialiasing: bool 
     for i in range(out_h):
         idx = int(indices_h[i][0])
         for j in range(in_c):
-            out_1[j, i, :] = img_aug[j, idx:idx + kernel_width, :].transpose(0, 1).mv(weights_h[i])
+            out_1[j, i, :] = img_aug[j, idx : idx + kernel_width, :].transpose(0, 1).mv(weights_h[i])
 
     # process W dimension
     # symmetric copying
@@ -222,7 +222,7 @@ def image_resize(image: Any, scale_factor_list: list[float], antialiasing: bool 
     for i in range(out_w):
         idx = int(indices_w[i][0])
         for j in range(in_c):
-            out_2[j, :, i] = out_1_aug[j, :, idx:idx + kernel_width].mv(weights_w[i])
+            out_2[j, :, i] = out_1_aug[j, :, idx : idx + kernel_width].mv(weights_w[i])
 
     if squeeze_flag:
         out_2 = out_2.squeeze(0)
@@ -235,8 +235,7 @@ def image_resize(image: Any, scale_factor_list: list[float], antialiasing: bool 
 
 
 def expand_y(image: np.ndarray) -> np.ndarray:
-    """Convert BGR channel to YCbCr format,
-    and expand Y channel data in YCbCr, from HW to HWC
+    """Convert BGR to YCbCr and return the Y channel as HWC.
 
     Args:
         image (np.ndarray): Y channel image data
@@ -246,7 +245,7 @@ def expand_y(image: np.ndarray) -> np.ndarray:
 
     """
     # Normalize image data to [0, 1]
-    image = image.astype(np.float32) / 255.
+    image = image.astype(np.float32) / 255.0
 
     # Convert BGR to YCbCr, and extract only Y channel
     y_image = bgr_to_ycbcr(image, only_use_y_channel=True)
@@ -261,7 +260,7 @@ def expand_y(image: np.ndarray) -> np.ndarray:
 
 
 def rgb_to_ycbcr(image: np.ndarray, only_use_y_channel: bool) -> np.ndarray:
-    """Implementation of rgb2ycbcr function in Matlab under Python language
+    """Implementation of rgb2ycbcr function in Matlab under Python language.
 
     Args:
         image (np.ndarray): Image input in RGB format.
@@ -274,10 +273,9 @@ def rgb_to_ycbcr(image: np.ndarray, only_use_y_channel: bool) -> np.ndarray:
     if only_use_y_channel:
         image = np.dot(image, [65.481, 128.553, 24.966]) + 16.0
     else:
-        image = np.matmul(image, [[65.481, -37.797, 112.0], [128.553, -74.203, -93.786], [24.966, 112.0, -18.214]]) + [
-            16, 128, 128]
+        image = np.matmul(image, [[65.481, -37.797, 112.0], [128.553, -74.203, -93.786], [24.966, 112.0, -18.214]]) + [16, 128, 128]
 
-    image /= 255.
+    image /= 255.0
     image = image.astype(np.float32)
 
     return image
@@ -297,10 +295,9 @@ def bgr_to_ycbcr(image: np.ndarray, only_use_y_channel: bool) -> np.ndarray:
     if only_use_y_channel:
         image = np.dot(image, [24.966, 128.553, 65.481]) + 16.0
     else:
-        image = np.matmul(image, [[24.966, 112.0, -18.214], [128.553, -74.203, -93.786], [65.481, -37.797, 112.0]]) + [
-            16, 128, 128]
+        image = np.matmul(image, [[24.966, 112.0, -18.214], [128.553, -74.203, -93.786], [65.481, -37.797, 112.0]]) + [16, 128, 128]
 
-    image /= 255.
+    image /= 255.0
     image = image.astype(np.float32)
 
     return image
@@ -317,13 +314,15 @@ def ycbcr_to_rgb(image: np.ndarray) -> np.ndarray:
 
     """
     image_dtype = image.dtype
-    image *= 255.
+    image *= 255.0
 
-    image = np.matmul(image, [[0.00456621, 0.00456621, 0.00456621],
-                              [0, -0.00153632, 0.00791071],
-                              [0.00625893, -0.00318811, 0]]) * 255.0 + [-222.921, 135.576, -276.836]
+    image = np.matmul(image, [[0.00456621, 0.00456621, 0.00456621], [0, -0.00153632, 0.00791071], [0.00625893, -0.00318811, 0]]) * 255.0 + [
+        -222.921,
+        135.576,
+        -276.836,
+    ]
 
-    image /= 255.
+    image /= 255.0
     image = image.astype(image_dtype)
 
     return image
@@ -340,20 +339,22 @@ def ycbcr_to_bgr(image: np.ndarray) -> np.ndarray:
 
     """
     image_dtype = image.dtype
-    image *= 255.
+    image *= 255.0
 
-    image = np.matmul(image, [[0.00456621, 0.00456621, 0.00456621],
-                              [0.00791071, -0.00153632, 0],
-                              [0, -0.00318811, 0.00625893]]) * 255.0 + [-276.836, 135.576, -222.921]
+    image = np.matmul(image, [[0.00456621, 0.00456621, 0.00456621], [0.00791071, -0.00153632, 0], [0, -0.00318811, 0.00625893]]) * 255.0 + [
+        -276.836,
+        135.576,
+        -222.921,
+    ]
 
-    image /= 255.
+    image /= 255.0
     image = image.astype(image_dtype)
 
     return image
 
 
 def bgr_to_ycbcr_torch(tensor: Tensor, only_use_y_channel: bool) -> Tensor:
-    """Implementation of bgr2ycbcr function in Matlab under PyTorch
+    """Implementation of bgr2ycbcr function in Matlab under PyTorch.
 
     References from：`https://en.wikipedia.org/wiki/YCbCr#ITU-R_BT.601_conversion`
 
@@ -369,12 +370,10 @@ def bgr_to_ycbcr_torch(tensor: Tensor, only_use_y_channel: bool) -> Tensor:
         weight = Tensor([[24.966], [128.553], [65.481]]).to(tensor)
         tensor = torch.matmul(tensor.permute(0, 2, 3, 1), weight).permute(0, 3, 1, 2) + 16.0
     else:
-        weight = Tensor([[24.966, 112.0, -18.214],
-                         [128.553, -74.203, -93.786],
-                         [65.481, -37.797, 112.0]]).to(tensor)
+        weight = Tensor([[24.966, 112.0, -18.214], [128.553, -74.203, -93.786], [65.481, -37.797, 112.0]]).to(tensor)
         bias = Tensor([16, 128, 128]).view(1, 3, 1, 1).to(tensor)
         tensor = torch.matmul(tensor.permute(0, 2, 3, 1), weight).permute(0, 3, 1, 2) + bias
 
-    tensor /= 255.
+    tensor /= 255.0
 
     return tensor

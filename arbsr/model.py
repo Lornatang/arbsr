@@ -37,10 +37,21 @@ class ArbSRRCAN(nn.Module):
         reduce_channels: int = 16,
         bias: bool = False,
         num_experts: int = 4,
+        official: bool = False,
     ) -> None:
         """Initialize the layers in checkpoint order."""
         super().__init__()
         self.num_rg = num_rg
+        self.official = official
+        if official:
+            # The published epoch-150 affine transforms differ from fixed DIV2K means.
+            self.sub_mean = nn.Conv2d(3, 3, 1)
+            self.add_mean = nn.Conv2d(3, 3, 1)
+            with torch.no_grad():
+                for layer, sign in ((self.sub_mean, -1), (self.add_mean, 1)):
+                    layer.weight.copy_(torch.eye(3).view(3, 3, 1, 1))
+                    assert layer.bias is not None
+                    layer.bias.copy_(sign * 255 * torch.tensor([0.4488, 0.4371, 0.4040]))
 
         # First layer
         self.conv1 = nn.Conv2d(in_channels, channels, (3, 3), (1, 1), (1, 1))
@@ -68,18 +79,22 @@ class ArbSRRCAN(nn.Module):
         w_scale, h_scale = float(w_scale), float(h_scale)
         if round(x.size(-1) * w_scale) < 1 or round(x.size(-2) * h_scale) < 1:
             raise ValueError("Scale factors produce an empty image")
-        out1 = self.conv1(x)
+        # SYSU-SAIL feeds inverse scales in (height, width) order to its adaptation blocks.
+        routing = (1 / h_scale, 1 / w_scale) if self.official else (w_scale, h_scale)
+        out1 = self.conv1(self.sub_mean(x * 255.0) if self.official else x)
 
         out = out1
         for i in range(self.num_rg):
             out = self.trunk[i](out)
-            out = self.scale_aware_adaption[i](out, w_scale, h_scale)
+            out = self.scale_aware_adaption[i](out, *routing)
 
         out = self.conv2(out)
         out = torch.add(out, out1)
         out = self.scale_aware_upsample(out, w_scale, h_scale)
         out = self.conv3(out)
 
+        if self.official:
+            out = self.add_mean(out) / 255.0
         out = torch.clamp_(out, 0.0, 1.0)
 
         return out
@@ -136,7 +151,7 @@ class _ScaleAwareConv(nn.Module):
         self.weight_pool = _experts(4, channels, channels, 3)
 
     def forward(self, x: torch.Tensor, w_scale: float, h_scale: float) -> torch.Tensor:
-        """Route by (width, height) in the original checkpoint order."""
+        """Route using the two conditioning values in checkpoint order."""
         scales = torch.tensor([[w_scale, h_scale]], device=x.device, dtype=x.dtype)
         weights = self.routing(scales).view(4, 1, 1, 1, 1)
         return F.conv2d(x, (self.weight_pool * weights).sum(0), padding=1)

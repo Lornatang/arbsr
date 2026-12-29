@@ -21,8 +21,12 @@ from arbsr.data import PairedDataset as TestImageDataset
 from arbsr.data import TrainingDataset as TrainValidImageDataset
 
 __all__ = [
-    "TrainValidImageDataset", "TestImageDataset",
-    "PrefetchGenerator", "PrefetchDataLoader", "CPUPrefetcher", "CUDAPrefetcher",
+    "TrainValidImageDataset",
+    "TestImageDataset",
+    "PrefetchGenerator",
+    "PrefetchDataLoader",
+    "CPUPrefetcher",
+    "CUDAPrefetcher",
 ]
 
 
@@ -35,6 +39,7 @@ class PrefetchGenerator(threading.Thread):
     """
 
     def __init__(self, generator, num_data_prefetch_queue: int) -> None:
+        """Initialize the component with the supplied settings."""
         threading.Thread.__init__(self)
         self.queue = queue.Queue(num_data_prefetch_queue)
         self.generator = generator
@@ -42,17 +47,20 @@ class PrefetchGenerator(threading.Thread):
         self.start()
 
     def run(self) -> None:
+        """Produce batches until the input is exhausted."""
         for item in self.generator:
             self.queue.put(item)
         self.queue.put(None)
 
     def __next__(self):
+        """Read the next queued batch or signal exhaustion."""
         next_item = self.queue.get()
         if next_item is None:
             raise StopIteration
         return next_item
 
     def __iter__(self):
+        """Return the iterator over prefetched batches."""
         return self
 
 
@@ -65,10 +73,12 @@ class PrefetchDataLoader(DataLoader):
     """
 
     def __init__(self, num_data_prefetch_queue: int, **kwargs) -> None:
+        """Initialize the component with the supplied settings."""
         self.num_data_prefetch_queue = num_data_prefetch_queue
         super(PrefetchDataLoader, self).__init__(**kwargs)
 
     def __iter__(self):
+        """Return the iterator over prefetched batches."""
         return PrefetchGenerator(super().__iter__(), self.num_data_prefetch_queue)
 
 
@@ -80,19 +90,23 @@ class CPUPrefetcher:
     """
 
     def __init__(self, dataloader: DataLoader) -> None:
+        """Initialize the component with the supplied settings."""
         self.original_dataloader = dataloader
         self.data = iter(dataloader)
 
     def next(self):
+        """Return the next batch or None at the end of a pass."""
         try:
             return next(self.data)
         except StopIteration:
             return None
 
     def reset(self):
+        """Start a fresh pass."""
         self.data = iter(self.original_dataloader)
 
     def __len__(self) -> int:
+        """Count batches in the underlying loader."""
         return len(self.original_dataloader)
 
 
@@ -105,6 +119,7 @@ class CUDAPrefetcher:
     """
 
     def __init__(self, dataloader: DataLoader, device: torch.device):
+        """Initialize the component with the supplied settings."""
         self.batch_data = None
         self.original_dataloader = dataloader
         self.device = device
@@ -114,6 +129,7 @@ class CUDAPrefetcher:
         self.preload()
 
     def preload(self):
+        """Transfer the next batch on a background CUDA stream."""
         try:
             self.batch_data = next(self.data)
         except StopIteration:
@@ -126,14 +142,17 @@ class CUDAPrefetcher:
                     self.batch_data[k] = self.batch_data[k].to(self.device, non_blocking=True)
 
     def next(self):
+        """Return the next batch or None at the end of a pass."""
         torch.cuda.current_stream().wait_stream(self.stream)
         batch_data = self.batch_data
         self.preload()
         return batch_data
 
     def reset(self):
+        """Start a fresh pass."""
         self.data = iter(self.original_dataloader)
         self.preload()
 
     def __len__(self) -> int:
+        """Count batches in the underlying loader."""
         return len(self.original_dataloader)

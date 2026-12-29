@@ -42,8 +42,8 @@ explicit = true
 [dependency-groups]
 dev = ["build", "mypy", "pytest", "ruff", "types-PyYAML"]
 
-[tool.setuptools]
-packages = ["arbsr"]
+[tool.setuptools.packages.find]
+include = ["arbsr", "arbsr.*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -53,10 +53,9 @@ line-length = 150
 target-version = "py310"
 
 [tool.ruff.lint]
-select = ["E4", "E7", "E9", "E501", "F", "I", "B", "N801", "N802"]
+select = ["E4", "E7", "E9", "E501", "F", "I", "B", "N801", "N802", "D"]
 
-[tool.ruff.lint.extend-per-file-ignores]
-"arbsr/*.py" = ["D100", "D104"]
+ignore = ["D100", "D104"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"

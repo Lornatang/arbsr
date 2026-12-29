@@ -1,115 +1,60 @@
 # ArbSR-PyTorch
 
-## Overview
+ArbSR uses one RCAN network for integer, fractional and asymmetric super-resolution.
+This project implements [Learning A Single Network for Scale-Arbitrary Super-Resolution (ICCV 2021)](https://longguangwang.github.io/Project/ArbSR/) in PyTorch.
 
-This repository contains an op-for-op PyTorch reimplementation
-of [Learning A Single Network for Scale-Arbitrary Super-Resolution](https://openaccess.thecvf.com/content/ICCV2021/papers/Wang_Learning_a_Single_Network_for_Scale-Arbitrary_Super-Resolution_ICCV_2021_paper.pdf)
-.
+## Install
 
-## Table of contents
-
-- [ArbSR-PyTorch](#arbsr-pytorch)
-    - [Overview](#overview)
-    - [Table of contents](#table-of-contents)
-    - [Download weights](#download-weights)
-    - [Download datasets](#download-datasets)
-    - [How Test and Train](#how-test-and-train)
-        - [Test ArbSR_RCAN](#test-arbsr_rcan)
-        - [Train ArbSR_RCAN model](#train-arbsr_rcan-model)
-        - [Resume train ArbSR_RCAN model](#resume-train-arbsr_rcan-model)
-    - [Result](#result)
-    - [Contributing](#contributing)
-    - [Credit](#credit)
-        - [Learning A Single Network for Scale-Arbitrary Super-Resolution](#learning-a-single-network-for-scale-arbitrary-super-resolution)
-
-## Download weights
-
-- [Google Driver](https://drive.google.com/drive/folders/17ju2HN7Y6pyPK2CC_AqnAfTOe9_3hCQ8?usp=sharing)
-- [Baidu Driver](https://pan.baidu.com/s/1yNs4rqIb004-NKEdKBJtYg?pwd=llot)
-
-## Download datasets
-
-Contains DIV2K, DIV8K, Flickr2K, OST, T91, Set5, Set14, BSDS100 and BSDS200, etc.
-
-- [Google Driver](https://drive.google.com/drive/folders/1A6lzGeQrFMxPqJehK9s37ce-tPDj20mD?usp=sharing)
-- [Baidu Driver](https://pan.baidu.com/s/1o-8Ty_7q6DiS3ykLU09IVg?pwd=llot)
-
-Please refer to `README.md` in the `data` directory for the method of making a dataset.
-
-## How Test and Train
-
-Both training and testing only need to modify the `config.py` file.
-
-### Test ArbSR_RCAN
-
-modify the `config.py`
-
-- line 31: `model_arch_name` change to `arbsr_rcan`.
-- line 40: `upscale_factor` change to `4`.
-- line 50: `mode` change to `test`.
-- line 52: `exp_name` change to `ArbSR_RCAN_x1_x4-DIV2K`.
-- line 101: `model_weights_path` change to `./results/pretrained_models/ArbSR_RCAN_x1_x4-DIV2K-8c206342.pth.tar`.
--
+Use Python 3.10 or later. These commands use Python 3.13 and the locked CPU environment.
+For CUDA 13.2, replace `--extra cpu` with `--extra cu132`.
 
 ```bash
-python3 test.py
+uv sync --locked --python 3.13 --extra cpu --extra train
+uv run --no-sync arbsr --help
 ```
 
-### Train ArbSR_RCAN model
+For pip, install the appropriate PyTorch build first and run `python -m pip install ".[train]"`.
+The training extra installs TensorBoard. Inference only needs the base package.
 
-modify the `config.py`
+## Quick start with the authors' weights
 
-- line 31: `model_arch_name` change to `arbsr_rcan`.
-- line 40: `upscale_factor` change to `4`.
-- line 50: `mode` change to `train`.
-- line 52: `exp_name` change to `ArbSR_RCAN_x1_x4-DIV2K`.
+Download [model_150.pt](https://github.com/SYSU-SAIL/ArbSR/blob/e4f3000d839274c4267a53cf24120d61dae8104d/experiment/ArbRCAN/model/model_150.pt)
+into `results/pretrained_models/`. The converter verifies the exact upstream SHA-256 before reading the PyTorch 1.1 archive.
 
 ```bash
-python3 train.py
+uv run --no-sync arbsr convert-official results/pretrained_models/model_150.pt
+uv run --no-sync arbsr predict --weights results/pretrained_models/ArbRCAN-official-150.pth.tar --input figure/119082_lr.png --output results/example.png --width 4 --height 4
 ```
 
-### Resume train ArbSR_RCAN model
+Use `--width 2.5 --height 3` for independent horizontal and vertical scales.
+The model accepts normalized RGB tensors in NCHW order.
 
-modify the `config.py`
+```python
+from pathlib import Path
+from arbsr import predict
 
-- line 31: `model_arch_name` change to `arbsr_rcan`.
-- line 40: `upscale_factor` change to `4`.
-- line 50: `mode` change to `train`.
-- line 52: `exp_name` change to `ArbSR_RCAN_x1_x4-DIV2K`.
-- line 57: `resume_model_weights_path` change to `./results/ArbSR_RCAN_x1_x4-DIV2K/epoch_xxx.pth.tar`.
+predict(Path("results/pretrained_models/ArbRCAN-official-150.pth.tar"), Path("figure/119082_lr.png"), Path("results/example.png"), 2.5, 3.0)
+```
+
+The original project weights remain available from [Google Drive](https://drive.google.com/file/d/1OD8UP_27ZopqB-Ycpr1RoevFMMDmpCTx/view)
+and [Baidu Drive](https://pan.baidu.com/s/1yNs4rqIb004-NKEdKBJtYg?pwd=llot).
+For compatibility, omitting `--weights` selects
+`results/pretrained_models/ArbSR_RCAN_x1_x4-DIV2K-8c206342.pth.tar`.
+The tracked [input](figure/119082_lr.png) and [old output](figure/119082_sr.png) illustrate this earlier checkpoint.
+
+## Evaluate, train and resume
+
+Follow [data preparation](data/README.md). Run commands from the repository root.
 
 ```bash
-python3 train.py
+uv run --no-sync arbsr evaluate --weights results/pretrained_models/ArbRCAN-official-150.pth.tar --output results/test/official
+uv run --no-sync arbsr train --epochs 1 --output results/run
+uv run --no-sync arbsr train --epochs 2 --output results/run --resume results/run/last.pth.tar
 ```
 
-## Result
-
-Source of original paper
-results: [https://openaccess.thecvf.com/content/ICCV2021/papers/Wang_Learning_a_Single_Network_for_Scale-Arbitrary_Super-Resolution_ICCV_2021_paper.pdf](https://openaccess.thecvf.com/content/ICCV2021/papers/Wang_Learning_a_Single_Network_for_Scale-Arbitrary_Super-Resolution_ICCV_2021_paper.pdf)
-
-In the following table, the psnr value in `()` indicates the result of the project, and `-` indicates no test.
-
-- None
-
-```bash
-# Download `ArbSR_RCAN_x1_x4-DIV2K-8c206342.pth.tar` weights to `./results/pretrained_models/ArbSR_RCAN_x1_x4-DIV2K-8c206342.pth.tar`
-# More detail see `README.md<Download weights>`
-python3 ./inference.py
-```
-
-Input:
-
-<span align="center"><img width="480" height="312" src="figure/119082_lr.png"/></span>
-
-Output:
-
-<span align="center"><img width="480" height="312" src="figure/119082_sr.png"/></span>
-
-```text
-Build `arbsr_rcan` model successfully.
-Load `arbsr_rcan` model weights `./results/pretrained_models/ArbSR_RCAN_x1_x4-DIV2K-8c206342.pth.tar` successfully.
-SR image save to `./figure/119082_lr.png`
-```
+Use `--config path/to/experiment.yaml` to override fields from the [packaged recipe](arbsr/configs/arbsr-rcan.yaml).
+The `train.py`, `test.py` and `inference.py` launchers delegate to the same CLI. There is no global mode to edit.
+See [experiment details and local results](docs/experiments.md) and [development](docs/development.md).
 
 ## Contributing
 

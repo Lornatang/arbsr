@@ -39,7 +39,9 @@ def test_resume_reproduces_continuous_training(experiment, tmp_path):
     assert len((resumed.parent / "history.csv").read_text().splitlines()) == 3
     scores = evaluate(full, resumed, device="cpu", output=tmp_path / "images")
     assert scores == (actual["history"][-1]["psnr"], actual["history"][-1]["ssim"])
-    prediction = predict(resumed, Path(full.data.lr) / "0.png", tmp_path / "prediction.png", 2, 2)
+    export = resumed.parent / "model.pth.tar"
+    assert set(read_checkpoint(export)) == {"kind", "architecture", "parameters", "state_dict"}
+    prediction = predict(export, Path(full.data.lr) / "0.png", tmp_path / "prediction.png", 2, 2)
     assert prediction.read_bytes() == (tmp_path / "images" / "0.png").read_bytes()
 
 
@@ -137,3 +139,39 @@ def test_initial_weights_and_legacy_resume(experiment, tmp_path):
     with pytest.raises(RuntimeError, match="conv1.weight"):
         train(replace(experiment, output=str(tmp_path / "bad")), device="cpu", initial_weights=legacy)
     assert not (tmp_path / "bad").exists()
+
+
+def test_training_rejects_split_overlap(experiment):
+    """Catch a renamed exact copy of a validation target in training."""
+    duplicate = Path(experiment.data.train) / "renamed.png"
+    duplicate.write_bytes((Path(experiment.data.gt) / "0.png").read_bytes())
+    with pytest.raises(ValueError, match="also occurs"):
+        train(experiment, device="cpu")
+    assert not Path(experiment.output).exists()
+
+
+def test_bad_optimizer_rejected_before_logging(experiment, tmp_path):
+    """Reject damaged Adam moments even when tensor shapes of the model are valid."""
+    state = read_checkpoint(train(experiment, device="cpu"))
+    state["optimizer"]["state"][0]["exp_avg"] = torch.zeros(1)
+    bad = tmp_path / "broken.pth.tar"
+    save_checkpoint(bad, state)
+    new = replace(experiment, training=replace(experiment.training, epochs=2), output=str(tmp_path / "new"))
+    with pytest.raises(ValueError, match="Adam moments"):
+        train(new, device="cpu", resume=bad)
+    assert not Path(new.output).exists()
+
+
+def test_training_overfits_fixed_patch(experiment):
+    """Confirm the optimizer can reduce L1 on one fixed batch."""
+    from arbsr.trainer import Trainer
+
+    torch.manual_seed(43)
+    options = replace(experiment.training, scales=(2.0,), learning_rate=0.001)
+    trainer = Trainer(replace(experiment, training=options), torch.device("cpu"), None, None)
+    gt = torch.full((2, 3, 16, 16), 0.6)
+    first = trainer.train_batch(gt)
+    for _ in range(12):
+        last = trainer.train_batch(gt)
+    assert last < first
+    assert trainer.updates == 13

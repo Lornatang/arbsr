@@ -38,7 +38,7 @@ def test_prepare_preserves_existing_files(tmp_path):
     marker = output / "marker"
     marker.write_bytes(b"keep")
     with pytest.raises((FileExistsError, FileNotFoundError, ValueError)):
-        main(argparse.Namespace(output_dir=output, images_dir=tmp_path / "missing"))
+        main(argparse.Namespace(output_dir=output, images_dir=tmp_path / "missing", image_size=8, step=4, num_workers=1))
     assert marker.read_bytes() == b"keep"
 
 
@@ -73,3 +73,21 @@ def test_sample_batch_shared_crop_and_quantization(monkeypatch):
     assert lr.shape == (2, 3, 8, 8)
     assert 0 <= lr.min() <= lr.max() <= 1
     assert (lr * 255).round().equal(lr * 255)
+
+
+def test_prepare_publishes_only_complete_directories(tmp_path):
+    """Propagate worker errors, preserve dotted stems and avoid partial datasets."""
+    from scripts.prepare_dataset import prepare
+
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    cv2.imwrite(str(raw / "a.b.png"), np.zeros((12, 12, 3), np.uint8))
+    output = tmp_path / "patches"
+    corrupt = raw / "corrupt.png"
+    corrupt.write_bytes(b"not an image")
+    with pytest.raises(ValueError, match="corrupt"):
+        prepare(raw, output, 8, 4, 2)
+    assert not output.exists()
+    corrupt.unlink()
+    assert prepare(raw, output, 8, 4, 2) == 4
+    assert sorted(p.name for p in output.iterdir()) == [f"a.b_{i:04d}.png" for i in range(1, 5)]

@@ -52,6 +52,7 @@ class ModelConfig:
     reduce_channels: int
     bias: bool
     num_experts: int
+    official: bool = False
 
     def __post_init__(self) -> None:
         """Check the RGB pipeline and bottleneck dimensions."""
@@ -61,6 +62,8 @@ class ModelConfig:
             raise ValueError("model.in_channels and out_channels must be 3 for RGB")
         if self.channels < max(8, self.reduce_channels):
             raise ValueError("model.channels must be >= 8 and >= model.reduce_channels")
+        if type(self.official) is not bool:
+            raise ValueError("model.official must be boolean")
         if type(self.bias) is not bool:
             raise ValueError("model.bias must be boolean")
 

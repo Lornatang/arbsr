@@ -7,6 +7,7 @@ model:
   reduce_channels: 16
   bias: false
   num_experts: 4
+  official: false
 data:
   train: data/DIV2K/ArbSR/train
   gt: data/Set5/GTmod4

@@ -60,11 +60,11 @@ def read_checkpoint(path: str | Path) -> dict[str, Any]:
     return state
 
 
-def load_model(path: str | Path, device: torch.device, config: ModelConfig | None = None) -> ArbSRRCAN:
+def load_model(path: str | Path, device: torch.device, config: ModelConfig | None = None, *, strict_config: bool = False) -> ArbSRRCAN:
     """Strictly reconstruct an evaluation model, using the default recipe for legacy weights."""
     state = read_checkpoint(path)
     if "parameters" in state:
-        if config is not None and asdict(config) != state["parameters"]:
+        if strict_config and config is not None and asdict(config) != state["parameters"]:
             raise ValueError("Model configuration does not match checkpoint parameters")
         config = ModelConfig(**state["parameters"])
     model = ArbSRRCAN(**asdict(config or load_config().model))
