@@ -4,23 +4,30 @@ on:
   workflow_dispatch:
   release:
     types: [published]
+  schedule:
+    - cron: "17 4 1 * *"
 
 permissions:
   contents: read
 
 jobs:
   release:
-    name: Verify ArbRCAN weights
+    name: Verify ArbRCAN (${{ matrix.check }})
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        check: ["not benchmarks", x2, x3, x4, fractional, asymmetric]
     env:
       OMP_NUM_THREADS: "4"
       ARBSR_RELEASE_TESTS: "1"
+      ARBSR_RELEASE_DATASETS: ${{ github.event_name == 'schedule' && 'Set5 Set14 BSD100 Urban100' || 'Set5 Set14' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
       - run: python -m pip install --group uv
-      - run: uv sync --locked --no-dev --group test --extra cpu
-      - run: uv run --no-sync python -m pytest -q tests/test_release.py
+      - run: uv sync --locked --no-dev --group test --extra data --extra cpu
+      - run: uv run --no-sync python -m pytest -q tests/test_release.py -k "${{ matrix.check }}"

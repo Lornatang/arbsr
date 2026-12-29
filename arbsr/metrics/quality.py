@@ -1,4 +1,4 @@
-# Copyright 2022 Dakewe Biotech Corporation. All Rights Reserved.
+# Copyright Larry. All Rights Reserved.
 # Licensed under the Apache License, Version 2.0 (the "License");
 #   you may not use this file except in compliance with the License.
 #   You may obtain a copy of the License at
@@ -11,75 +11,111 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-import cv2
-import numpy as np
+import hashlib
+from functools import lru_cache
+from importlib.resources import files
+from io import BytesIO
+from typing import TypedDict
+
 import torch
 from torch import nn
 from torch.nn import functional as F
 
-from arbsr.utils.image import rgb_to_y
+_CALIBRATION_SHA256 = "4a5350f23600cb79923ce65bb07cbf57dca461329894153e05a1346bd531cf76"
 
 
-def _prepare(sr: torch.Tensor, gt: torch.Tensor, border: int, y_only: bool) -> tuple[torch.Tensor, torch.Tensor]:
-    """Apply the original border crop and RGB-to-Y conversion before float64 scoring."""
-    if sr.shape != gt.shape or sr.ndim != 4:
-        raise ValueError(f"Expected matching NCHW tensors, got {sr.shape} and {gt.shape}")
-    if border < 0 or min(sr.shape[-2:]) <= 2 * border:
-        raise ValueError(f"Invalid crop border {border} for {sr.shape}")
-    if border:
-        sr = sr[:, :, border:-border, border:-border]
-        gt = gt[:, :, border:-border, border:-border]
+class EvaluationResult(TypedDict):
+    """Report image counts and quality metrics for one model.
+
+    Attributes:
+        datasets (dict[str, dict[str, float]]): Sample count and per-image score
+            averages keyed by dataset name.
+        mean (dict[str, float]): Equally weighted dataset means for each quality metric.
+    """
+
+    datasets: dict[str, dict[str, float]]
+    mean: dict[str, float]
+
+
+@lru_cache(maxsize=8)
+def _build_gaussian_kernel(device: torch.device) -> torch.Tensor:
+    """Build one axis of the separable 11 by 11 SSIM window.
+
+    Args:
+        device (torch.device): Device on which to reuse the double-precision kernel.
+
+    Returns:
+        torch.Tensor: A normalized Gaussian row with standard deviation 1.5.
+    """
+    offsets = torch.arange(-5, 6, dtype=torch.float64)
+    weights = torch.exp(-offsets.square() / (2 * 1.5**2))
+    return (weights / weights.sum()).to(device)
+
+
+def compute_psnr_ssim(
+    sr: torch.Tensor, gt: torch.Tensor, border: tuple[int, int], y_only: bool = True, *, paper: bool = False
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Shave horizontal and vertical borders independently, then score per image.
+
+    Args:
+        sr: FP32 NCHW outputs in [0, 1].
+        gt: Matching HR reference tensors.
+        border: Number of pixels removed from each side in width, height order.
+        y_only: Use luminance instead of RGB.
+        paper: Quantize predictions and use the reference code's luma coefficients.
+    """
+    if sr.shape != gt.shape or sr.ndim != 4 or sr.size(1) != 3:
+        raise ValueError("Expected matching batches of RGB images")
+    w, h = border
+    if min(w, h) < 0 or sr.size(-2) < 2 * h + 11 or sr.size(-1) < 2 * w + 11:
+        raise ValueError("SSIM requires at least 11x11 pixels after cropping")
+    sr, gt = (im[..., h : im.size(-2) - h, w : im.size(-1) - w] for im in (sr, gt))
+    if paper:
+        sr = sr.mul(255).round().div_(255)
     if y_only:
-        sr = rgb_to_y(sr)
-        gt = rgb_to_y(gt)
-    return sr.double() * 255.0, gt.double() * 255.0
+        weights = sr.new_tensor([65.738, 129.057, 25.064]) * (255 / 256) if paper else sr.new_tensor([65.481, 128.553, 24.966])
+        sr, gt = (((im.permute(0, 2, 3, 1) @ weights[:, None]).permute(0, 3, 1, 2) + 16) / 255 for im in (sr, gt))
+    x, y = sr.double() * 255, gt.double() * 255
+    mse = ((x - y).square() + 1e-8).mean((1, 2, 3))
+    psnr = 10 * torch.log10(255.0**2 / mse)
+    channels = x.size(1)
+    horizontal = _build_gaussian_kernel(x.device).expand(channels, 1, 1, 11)
+    vertical = horizontal.transpose(2, 3)
+
+    # Smooth all five moments together with one horizontal and one vertical convolution.
+    moments = torch.cat((x, y, x.square(), y.square(), x * y))
+    rows = F.conv2d(moments, horizontal, groups=channels)
+    del moments
+    mx, my, xx, yy, xy = F.conv2d(rows, vertical, groups=channels).chunk(5)
+    del rows
+    vx = (xx - mx.square()).clamp_min(0)
+    vy = (yy - my.square()).clamp_min(0)
+    covariance = xy - mx * my
+    c1, c2 = (0.01 * 255) ** 2, (0.03 * 255) ** 2
+    luminance = (2 * mx * my + c1) / (mx.square() + my.square() + c1)
+    contrast = (2 * covariance + c2) / (vx + vy + c2)
+    return psnr, (luminance * contrast).mean((1, 2, 3))
 
 
-class PSNR(nn.Module):
-    """Compute per-image PSNR in dB without quantizing predictions."""
+def load_lpips_model(device: torch.device) -> nn.Module:
+    """Load the frozen SqueezeNet LPIPS metric with v0.1 calibration.
 
-    def __init__(self, crop_border: int, y_only: bool) -> None:
-        """Configure the evaluation color space and border."""
-        super().__init__()
-        self.crop_border = crop_border
-        self.y_only = y_only
+    Args:
+        device (torch.device): Device on which to run the metric.
 
-    def forward(self, raw_tensor: torch.Tensor, dst_tensor: torch.Tensor) -> torch.Tensor:
-        """Return one score per NCHW image pair in [0, 1]."""
-        sr, gt = _prepare(raw_tensor, dst_tensor, self.crop_border, self.y_only)
-        mse = ((sr - gt).square() + 1e-8).mean((1, 2, 3))
-        return 10 * torch.log10(255.0**2 / mse)
+    Returns:
+        nn.Module: Evaluation module that compares pairs of RGB batches in [-1, 1].
 
+    Raises:
+        ValueError: If the calibration file does not match the expected digest.
+    """
+    from lpips import LPIPS
 
-class SSIM(nn.Module):
-    """Compute valid-window SSIM with the original Gaussian kernel."""
-
-    window: torch.Tensor
-
-    def __init__(self, crop_border: int, y_only: bool, window_size: int = 11, gaussian_sigma: float = 1.5) -> None:
-        """Configure the evaluation border, color space and Gaussian window."""
-        super().__init__()
-        self.crop_border = crop_border
-        self.y_only = y_only
-        self.window_size = window_size
-        kernel = cv2.getGaussianKernel(window_size, gaussian_sigma)
-        self.register_buffer("window", torch.from_numpy(np.outer(kernel, kernel.T)), persistent=False)
-
-    def forward(self, raw_tensor: torch.Tensor, dst_tensor: torch.Tensor) -> torch.Tensor:
-        """Return one float32 score per pair of normalized RGB images."""
-        sr, gt = _prepare(raw_tensor, dst_tensor, self.crop_border, self.y_only)
-        if min(sr.shape[-2:]) < self.window_size:
-            raise ValueError(f"SSIM requires at least {self.window_size} pixels per side after cropping")
-        channels = sr.size(1)
-        kernel = self.window.to(sr).expand(channels, 1, -1, -1)
-
-        def smooth(x: torch.Tensor) -> torch.Tensor:
-            """Apply a depthwise Gaussian filter without padding."""
-            return F.conv2d(x, kernel, groups=channels)
-
-        a, b = smooth(sr), smooth(gt)
-        var_a, var_b = smooth(sr * sr) - a.square(), smooth(gt * gt) - b.square()
-        covariance = smooth(sr * gt) - a * b
-        c1, c2 = (0.01 * 255) ** 2, (0.03 * 255) ** 2
-        score = ((2 * a * b + c1) * (2 * covariance + c2)) / ((a.square() + b.square() + c1) * (var_a + var_b + c2))
-        return score.mean((1, 2, 3)).float()
+    calibration = files("lpips").joinpath("weights", "v0.1", "squeeze.pth").read_bytes()
+    if hashlib.sha256(calibration).hexdigest() != _CALIBRATION_SHA256:
+        raise ValueError("Unexpected LPIPS calibration weights")
+    # LPIPS 0.1.4 ships a pre-ZIP pickle. Deserialize only the exact, verified bytes above.
+    weights = torch.load(BytesIO(calibration), map_location="cpu", weights_only=False)
+    model = LPIPS(net="squeeze", pretrained=False, verbose=False)
+    model.lins.load_state_dict({key.removeprefix("lin"): value for key, value in weights.items()})
+    return model.eval().requires_grad_(False).to(device)

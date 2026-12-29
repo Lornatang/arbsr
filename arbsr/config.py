@@ -1,4 +1,4 @@
-# Copyright 2022 Dakewe Biotech Corporation. All Rights Reserved.
+# Copyright Larry. All Rights Reserved.
 # Licensed under the Apache License, Version 2.0 (the "License");
 #   you may not use this file except in compliance with the License.
 #   You may obtain a copy of the License at
@@ -11,160 +11,381 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from math import isfinite
 from pathlib import Path
-from typing import Any
 
 import yaml
 
-RECIPE = Path(__file__).parent / "configs" / "arbrcan.yaml"
 PRETRAINED_DIR = Path("results", "pretrained_models")
+TRAIN_DIR = Path("results", "train")
 
 
-def _integer(name: str, value: int, minimum: int = 1) -> None:
-    """Reject booleans and out-of-range integer fields."""
+def validate_scale(width: float, height: float) -> None:
+    """Reject invalid or shrinking factors before opening a dataset or model.
+
+    Args:
+        width (float): Horizontal magnification factor.
+        height (float): Vertical magnification factor.
+
+    Raises:
+        ValueError: If either factor is nonfinite or smaller than one.
+    """
+    if any(type(x) not in (float, int) or not isfinite(x) or x < 1 for x in (width, height)):
+        raise ValueError("Scale factors must be finite and at least one")
+
+
+def _validate_int(name: str, value: int, minimum: int = 1) -> None:
+    """Require an integer in range and reject booleans.
+
+    Args:
+        name: Configuration field to report.
+        value: Field value to check.
+        minimum: Inclusive lower bound.
+
+    Raises:
+        ValueError: If the value is not an integer or is below the minimum.
+    """
     if type(value) is not int or value < minimum:
         raise ValueError(f"{name} must be an integer >= {minimum}")
 
 
-def _number(name: str, value: float, minimum: float = 0) -> None:
-    """Require a finite number at or above the lower bound."""
-    if type(value) not in (float, int) or not isfinite(value) or value < minimum:
-        raise ValueError(f"{name} must be a finite number >= {minimum}")
+@dataclass(frozen=True)
+class DatasetSource:
+    """Identify one Parquet split on the Hub or in a local snapshot.
+
+    Attributes:
+        dataset (str): Hub repository ID or path to a local snapshot directory.
+        split (str): Split prefix used in the Parquet filenames.
+        revision (str | None): Hub commit, tag or branch. Leave unset for local snapshots.
+    """
+
+    dataset: str
+    split: str = "test"
+    revision: str | None = None
+
+    def __post_init__(self) -> None:
+        """Validate the source fields before resolving any files.
+
+        Raises:
+            ValueError: If the dataset, split or optional revision is invalid.
+        """
+        if not isinstance(self.dataset, str) or not self.dataset.strip() or Path(self.dataset).name in ("", ".."):
+            raise ValueError("Expected a named dataset or snapshot")
+        if not isinstance(self.split, str) or not self.split.replace("_", "").isalnum():
+            raise ValueError("Invalid dataset split")
+        if self.revision is not None and (not isinstance(self.revision, str) or not self.revision.strip()):
+            raise ValueError("Invalid dataset revision")
+
+    @property
+    def name(self) -> str:
+        """The repository or directory basename used in evaluation reports."""
+        return Path(self.dataset).name
 
 
-def _path(name: str, value: str) -> None:
-    """Require a nonempty path string."""
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{name} must be a nonempty path")
+@dataclass(frozen=True)
+class BenchmarkSource(DatasetSource):
+    """Define the checks applied to one paired evaluation split.
+
+    Attributes:
+        degradation: Required degradation label for each selected pair.
+        expected_count: Required number of pairs at the chosen scale, if specified.
+    """
+
+    degradation: str = "bicubic"
+    expected_count: int | None = None
+
+    def __post_init__(self) -> None:
+        """Validate the split identity and per-scale requirements.
+
+        Raises:
+            ValueError: If the degradation or pair count is invalid.
+        """
+        super().__post_init__()
+        if not isinstance(self.degradation, str) or not self.degradation.strip():
+            raise ValueError("Expected a degradation label")
+        if self.expected_count is not None:
+            _validate_int("expected_count", self.expected_count)
 
 
 @dataclass(frozen=True)
 class ModelConfig:
-    """Describe the architecture encoded by a set of weights."""
+    """Describe ArbRCAN and the optional initialization for a new run.
 
-    channels: int
-    num_rcab: int
-    num_rg: int
-    reduce_channels: int
-    num_experts: int
+    Attributes:
+        channels (int): Width of the low-resolution features.
+        num_rcab (int): Channel attention blocks per residual group.
+        num_rg (int): Residual groups, each followed by a scale-aware adaptation block.
+        reduce_channels (int): Channel reduction ratio in the attention bottleneck.
+        num_experts (int): Projection pairs mixed at each output location.
+        initial_weights (str | None): RCAN initializer or complete ArbRCAN export for a fresh run.
+    """
+
+    channels: int = 64
+    num_rcab: int = 20
+    num_rg: int = 10
+    reduce_channels: int = 16
+    num_experts: int = 4
+    initial_weights: str | None = None
 
     def __post_init__(self) -> None:
-        """Check the RGB pipeline and bottleneck dimensions."""
-        for key in ("channels", "num_rcab", "num_rg", "reduce_channels", "num_experts"):
-            _integer(f"model.{key}", getattr(self, key))
+        """Validate feature widths, reduction and group counts."""
+        for key, value in self.architecture.items():
+            _validate_int(key, value)
         if self.channels < max(8, self.reduce_channels):
-            raise ValueError("model.channels must be >= 8 and >= model.reduce_channels")
+            raise ValueError("channels must be at least 8 and at least reduce_channels")
+        if self.initial_weights is not None and (not isinstance(self.initial_weights, str) or not self.initial_weights.strip()):
+            raise ValueError("Invalid initial_weights")
+
+    @property
+    def architecture(self) -> dict[str, int]:
+        """Return only the arguments used to construct the network."""
+        return {name: value for name, value in asdict(self).items() if name != "initial_weights"}
 
 
 @dataclass(frozen=True)
 class DataConfig:
-    """Define training images and the paired evaluation protocol."""
+    """Select HR originals by filename prefix and configure LR patch and loader sizes.
 
-    train: str
-    gt: str
-    lr: str
-    scale: int
-    y_only: bool
+    Attributes:
+        train (DatasetSource): Snapshot and split containing the originals.
+        hr_prefix (str): Path prefix that identifies the HR track.
+        expected_count (int | None): Required number of matching originals.
+        patch_size (int): Side length of an LR patch in pixels.
+        batch_size (int): Global number of patches per optimizer step.
+        workers (int): Loader processes per rank. Zero decodes in the training process.
+        prefetch_factor (int): Batches queued by each worker.
+        validation_batch_size (int): Maximum number of matching images in a validation batch.
+    """
+
+    train: DatasetSource
+    hr_prefix: str = ""
+    expected_count: int | None = None
+    patch_size: int = 50
+    batch_size: int = 16
+    workers: int = 4
+    prefetch_factor: int = 2
+    validation_batch_size: int = 1
 
     def __post_init__(self) -> None:
-        """Validate paths and the integral evaluation border."""
-        for key in ("train", "gt", "lr"):
-            _path(f"data.{key}", getattr(self, key))
-        _integer("data.scale", self.scale)
-        if type(self.y_only) is not bool:
-            raise ValueError("data.y_only must be boolean")
+        """Validate the training source, patch dimensions and loader settings."""
+        if not isinstance(self.train, DatasetSource):
+            raise ValueError("Provide a training source")
+        _validate_int("patch_size", self.patch_size, 2)
+        if not isinstance(self.hr_prefix, str):
+            raise ValueError("hr_prefix must be a string")
+        if self.expected_count is not None:
+            _validate_int("expected_count", self.expected_count)
+        _validate_int("batch_size", self.batch_size)
+        _validate_int("workers", self.workers, minimum=0)
+        _validate_int("prefetch_factor", self.prefetch_factor)
+        _validate_int("validation_batch_size", self.validation_batch_size)
 
 
 @dataclass(frozen=True)
 class TrainingConfig:
-    """Hold optimization, sampling and reproducibility settings."""
+    """Specify the epoch budget, reproducibility and optional moving average.
 
-    scales: tuple[float, ...]
-    lr_size: int
-    batch_size: int
-    workers: int
-    epochs: int
-    loss_weight: float
-    learning_rate: float
-    betas: tuple[float, float]
-    eps: float
-    weight_decay: float
-    ema_decay: float
-    step_size: int
-    gamma: float
-    seed: int
-    amp: bool
-    log_interval: int
+    Attributes:
+        epochs (int): Target number of completed epochs, including a resumed prefix.
+        steps_per_epoch (int): Number of global batches drawn in each epoch.
+        seed (int): Base seed for model initialization, sampling and augmentation.
+        ema_decay (float | None): Exponential decay or None to evaluate the current network.
+        ema_buffers (bool): Average running statistics along with the parameters.
+        amp (bool): Enable mixed precision on CUDA during training.
+        log_interval (int): Number of global steps between loss reports.
+    """
+
+    epochs: int = 150
+    steps_per_epoch: int = 1000
+    seed: int = 0
+    ema_decay: float | None = 0.999
+    ema_buffers: bool = False
+    amp: bool = True
+    log_interval: int = 100
 
     def __post_init__(self) -> None:
-        """Validate numeric ranges and normalize YAML sequences."""
-        for name in ("batch_size", "epochs", "step_size", "log_interval"):
-            _integer(f"training.{name}", getattr(self, name))
-        _integer("training.lr_size", self.lr_size, 2)
-        _integer("training.workers", self.workers, 0)
-        _integer("training.seed", self.seed, 0)
-        if self.seed >= 2**32:
-            raise ValueError("training.seed must fit in uint32")
-        if not isinstance(self.scales, (tuple, list)) or not self.scales:
-            raise ValueError("training.scales must be a nonempty sequence")
-        for scale in self.scales:
-            _number("training.scales", scale, 1)
-        if not isinstance(self.betas, (tuple, list)) or len(self.betas) != 2:
-            raise ValueError("training.betas must contain two numbers")
-        for beta in self.betas:
-            _number("training.betas", beta)
-            if beta >= 1:
-                raise ValueError("training.betas must be below 1")
-        object.__setattr__(self, "scales", tuple(self.scales))
-        object.__setattr__(self, "betas", tuple(float(b) for b in self.betas))
-        for name in ("loss_weight", "learning_rate", "eps", "gamma"):
-            value = getattr(self, name)
-            _number(f"training.{name}", value)
-            if value == 0:
-                raise ValueError(f"training.{name} must be positive")
-        _number("training.weight_decay", self.weight_decay)
-        _number("training.ema_decay", self.ema_decay)
-        if self.ema_decay > 1:
-            raise ValueError("training.ema_decay must be <= 1")
+        """Validate epoch counts, logging frequency and EMA settings."""
+        _validate_int("epochs", self.epochs)
+        _validate_int("steps_per_epoch", self.steps_per_epoch)
         if type(self.amp) is not bool:
-            raise ValueError("training.amp must be boolean")
+            raise ValueError("amp must be boolean")
+        _validate_int("seed", self.seed, minimum=0)
+        _validate_int("log_interval", self.log_interval)
+        if self.ema_decay is not None and (type(self.ema_decay) not in (int, float) or not 0 <= self.ema_decay < 1):
+            raise ValueError("ema_decay must be in [0, 1) or null")
+        if type(self.ema_buffers) is not bool:
+            raise ValueError("ema_buffers must be true or false")
+
+
+@dataclass(frozen=True)
+class OptimizerConfig:
+    """Configure Adam and its optional epoch-based learning rate schedule.
+
+    Attributes:
+        lr (float): Base Adam learning rate after the first epoch.
+        warmup_lr (float): Learning rate during the integer-scale warm-up.
+        eps (float): Constant added to the denominator in the Adam update.
+        milestones (tuple[int, ...]): Epochs at which to multiply the learning rate by gamma.
+        gamma (float): Learning rate multiplier at each milestone.
+    """
+
+    lr: float = 1e-4
+    eps: float = 1e-8
+    milestones: tuple[int, ...] = ()
+    gamma: float = 0.5
+    warmup_lr: float = 5e-5
+
+    def __post_init__(self) -> None:
+        """Require positive Adam parameters and learning rate schedule values."""
+        for name, value in (("lr", self.lr), ("eps", self.eps), ("gamma", self.gamma), ("warmup_lr", self.warmup_lr)):
+            if type(value) not in (int, float) or not isfinite(value) or value <= 0:
+                raise ValueError(f"Invalid {name}")
+        if not isinstance(self.milestones, tuple) or tuple(sorted(set(self.milestones))) != self.milestones:
+            raise ValueError("Expected increasing milestones")
+        for epoch in self.milestones:
+            _validate_int("milestones", epoch)
+
+
+@dataclass(frozen=True)
+class LossConfig:
+    """Set the positive pixel L1 coefficient.
+
+    Attributes:
+        pixel (float): Multiplier applied to the mean absolute RGB reconstruction error.
+    """
+
+    pixel: float = 1.0
+
+    def __post_init__(self) -> None:
+        """Reject a nonfinite or disabled reconstruction loss."""
+        if type(self.pixel) not in (int, float) or not isfinite(self.pixel) or self.pixel <= 0:
+            raise ValueError("Invalid pixel loss weight")
+
+
+@dataclass(frozen=True)
+class EvaluationConfig:
+    """Configure common benchmark, geometry, scoring and checkpoint selection settings.
+
+    Attributes:
+        benchmarks (tuple[BenchmarkSource, ...]): Datasets with equal weight in the reported mean.
+        width (float): Horizontal scale for all benchmarks.
+        height (float): Vertical scale for all benchmarks.
+        paper (bool): Regenerate integer pairs and quantize predictions at every scale.
+        selection_metric (str): Maximize mean PSNR or minimize mean LPIPS.
+        y_only (bool): Compute PSNR and SSIM on luminance instead of RGB.
+    """
+
+    benchmarks: tuple[BenchmarkSource, ...]
+    width: float = 4.0
+    height: float = 4.0
+    paper: bool = False
+    selection_metric: str = "psnr"
+    y_only: bool = True
+
+    @property
+    def generate_pairs(self) -> bool:
+        """Generate LR from HR for the paper protocol and arbitrary scales."""
+        return self.paper or self.width != self.height or self.width not in (2, 3, 4)
+
+    def __post_init__(self) -> None:
+        """Validate benchmark identities, metric selection and color mode."""
+        validate_scale(self.width, self.height)
+        if type(self.paper) is not bool:
+            raise ValueError("paper must be boolean")
+        if not self.benchmarks or not all(isinstance(source, BenchmarkSource) for source in self.benchmarks):
+            raise ValueError("Provide at least one benchmark")
+        if len({source.name.casefold() for source in self.benchmarks}) != len(self.benchmarks):
+            raise ValueError("Benchmarks must have unique names")
+        if self.selection_metric not in ("psnr", "lpips"):
+            raise ValueError("selection_metric must be psnr or lpips")
+        if type(self.y_only) is not bool:
+            raise ValueError("y_only must be true or false")
 
 
 @dataclass(frozen=True)
 class Config:
-    """Group one experiment's validated sections."""
+    """Combine validated settings for one training or evaluation recipe.
 
-    model: ModelConfig
+    Attributes:
+        model (ModelConfig): Architecture and initialization.
+        data (DataConfig): Training source, patch sampling and batching.
+        train (TrainingConfig): Runtime settings and target epoch.
+        optimizer (OptimizerConfig): Adam and learning rate schedule settings.
+        loss (LossConfig): Pixel loss coefficient.
+        evaluation (EvaluationConfig): Checkpoint selection and benchmark settings.
+    """
+
     data: DataConfig
-    training: TrainingConfig
-    output: str
+    evaluation: EvaluationConfig
+    model: ModelConfig = ModelConfig()
+    train: TrainingConfig = TrainingConfig()
+    optimizer: OptimizerConfig = OptimizerConfig()
+    loss: LossConfig = LossConfig()
 
-    def __post_init__(self) -> None:
-        """Reject a missing output path."""
-        _path("output", self.output)
+    @property
+    def name(self) -> str:
+        """Use the same recipe name for runs and the released model."""
+        return "arbrcan"
+
+    def build_resume_settings(self) -> dict:
+        """Collect the settings that must match when resuming a run.
+
+        Returns:
+            dict: Recipe fields that affect the training state or checkpoint selection.
+                The target epoch, logging, I/O settings and initial weights may change between invocations.
+        """
+        settings = asdict(self)
+        for section, name in (
+            ("model", "initial_weights"),
+            ("train", "epochs"),
+            ("train", "log_interval"),
+            ("data", "workers"),
+            ("data", "prefetch_factor"),
+            ("data", "validation_batch_size"),
+        ):
+            del settings[section][name]
+        return settings
 
 
-def load_config(path: str | Path | Config = "arbrcan") -> Config:
-    """Load the packaged recipe and optionally override individual YAML fields."""
+def load_config(path: Config | str | Path = "arbrcan") -> Config:
+    """Load a nested YAML recipe or reuse an existing configuration.
+
+    Args:
+        path (Config | str | Path): Validated configuration, built-in recipe name or path to a YAML file.
+
+    Returns:
+        Config: Recipe with defaults applied and cross-section constraints checked.
+
+    Raises:
+        OSError: If the recipe cannot be read.
+        yaml.YAMLError: If the file contains malformed YAML.
+        ValueError: If the top level is not a mapping or a recipe field is unknown or invalid.
+    """
     if isinstance(path, Config):
         return path
-    values: dict[str, Any] = yaml.safe_load(RECIPE.read_text(encoding="utf-8"))
-    if Path(path) != Path("arbrcan"):
-        overrides = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
-        if not isinstance(overrides, dict):
-            raise ValueError("Expected a YAML mapping")
-        for key, value in overrides.items():
-            if key not in values:
-                raise ValueError(f"Unknown configuration key: {key}")
-            if key == "output":
-                values[key] = value
-                continue
-            if not isinstance(value, dict):
-                raise ValueError(f"{key} must be a mapping")
-            for field, setting in value.items():
-                if field not in values[key]:
-                    raise ValueError(f"Unknown field: {key}.{field}")
-                values[key][field] = setting
-    return Config(ModelConfig(**values["model"]), DataConfig(**values["data"]), TrainingConfig(**values["training"]), values["output"])
+    recipe = Path(path)
+    if not recipe.suffix and recipe.name == str(path) and not recipe.is_file():
+        recipe = Path(__file__).with_name("configs") / f"{recipe.name}.yaml"
+    values = yaml.safe_load(recipe.read_text(encoding="utf-8"))
+    if not isinstance(values, dict):
+        raise ValueError(f"Expected YAML mapping in {path}")
+    try:
+        data = values.pop("data")
+        data["train"] = DatasetSource(**data["train"])
+        evaluation = values.pop("evaluation")
+        evaluation["benchmarks"] = tuple(BenchmarkSource(**item) for item in evaluation["benchmarks"])
+        optimizer = values.pop("optimizer", {})
+        if "milestones" in optimizer:
+            optimizer["milestones"] = tuple(optimizer["milestones"])
+        return Config(
+            model=ModelConfig(**values.pop("model", {})),
+            data=DataConfig(**data),
+            train=TrainingConfig(**values.pop("train", {})),
+            optimizer=OptimizerConfig(**optimizer),
+            loss=LossConfig(**values.pop("loss", {})),
+            evaluation=EvaluationConfig(**evaluation),
+            **values,
+        )
+    except (KeyError, ValueError, TypeError) as error:
+        raise ValueError(f"Invalid recipe {path}: {error}") from error

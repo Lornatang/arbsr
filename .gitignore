@@ -129,10 +129,8 @@ dmypy.json
 # Mac configure file.
 .DS_Store
 
-# Local datasets and experiment outputs
+# Program run create directory.
 /datasets/*
 !/datasets/.gitkeep
 /results/
-/data/
-/samples/
 .ruff_cache/

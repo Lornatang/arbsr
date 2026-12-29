@@ -1,4 +1,4 @@
-# Copyright 2022 Dakewe Biotech Corporation. All Rights Reserved.
+# Copyright Larry. All Rights Reserved.
 # Licensed under the Apache License, Version 2.0 (the "License");
 #   you may not use this file except in compliance with the License.
 #   You may obtain a copy of the License at
@@ -19,29 +19,59 @@ import pytest
 import torch
 
 from arbsr.utils import files
-from arbsr.utils.checkpoint import load_model, read_checkpoint, save_checkpoint
+from arbsr.utils.checkpoint import TrainingProgress, initialize_model, load_model, save_weights
 
 
-def test_interrupted_checkpoint_preserves_last(tmp_path, monkeypatch):
-    """Simulate a partial write without losing the previous readable checkpoint."""
-    path = tmp_path / "last.pt"
-    save_checkpoint(path, {"kind": "arbsr.training.v2", "architecture": "arbrcan", "parameters": {}, "state_dict": {"x": torch.ones(1)}})
+def test_interrupted_checkpoint_preserves_last(tmp_path, monkeypatch, sample_config):
+    """Fail during the background last.pt write, then recover the original experiment.
+
+    Args:
+        tmp_path (Path): Temporary directory for this experiment.
+        monkeypatch (pytest.MonkeyPatch): Scope patches and restore the original behavior after the test.
+        sample_config (Config): Small model, synthetic training originals and two local benchmarks.
+    """
+    from dataclasses import replace
+
+    from arbsr import train
+
+    run = train(sample_config, device="cpu", output=tmp_path)
+    path = run / "last.pt"
     before = path.read_bytes()
+    cfg = replace(sample_config, train=replace(sample_config.train, epochs=2))
+    original = torch.save
 
     def interrupt(state, target):
-        """Fail after a partial write."""
-        target.write_bytes(b"incomplete")
-        raise OSError("interrupted")
+        """Simulate an interrupted checkpoint serialization.
 
-    monkeypatch.setattr(torch, "save", interrupt)
-    with pytest.raises(OSError, match="interrupted"):
-        save_checkpoint(path, {})
-    assert list(tmp_path.iterdir()) == [path] and path.read_bytes() == before
-    assert read_checkpoint(path)["state_dict"]["x"].item() == 1
+        Args:
+            state (dict): Payload submitted to the checkpoint writer.
+            target (Path): Temporary file used for the atomic replacement.
+        """
+        if Path(target).name.startswith(".last.pt."):
+            target.write_bytes(b"incomplete")
+            raise OSError("interrupted")
+        original(state, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(torch, "save", interrupt)
+        with pytest.raises(OSError, match="interrupted"):
+            train(cfg, device="cpu", resume=path)
+    assert not list(run.glob(".last.pt.*")) and path.read_bytes() == before
+    assert torch.load(path, weights_only=True)["progress"]["epoch"] == 1
+    (run / "metrics.csv").write_bytes(b"truncated")
+    (run / "best.pt").unlink()
+    train(cfg, device="cpu", resume=path)
+    assert len((run / "metrics.csv").read_text().splitlines()) == 3
+    assert (run / "best.pt").read_bytes() == (run / "best_psnr.pt").read_bytes()
 
 
 def test_unverified_weights_are_never_loaded(tmp_path, monkeypatch):
-    """Check the exact bytes before allowing pickle deserialization."""
+    """Check the exact bytes before allowing pickle deserialization.
+
+    Args:
+        tmp_path (Path): Temporary directory for this experiment.
+        monkeypatch (pytest.MonkeyPatch): Scope patches and restore the original behavior after the test.
+    """
     path = tmp_path / "arbrcan.pt"
     path.write_bytes(b"invalid")
     monkeypatch.setattr(torch, "load", lambda *args, **kwargs: pytest.fail("unexpected load"))
@@ -50,7 +80,12 @@ def test_unverified_weights_are_never_loaded(tmp_path, monkeypatch):
 
 
 def test_download_rejects_corruption(tmp_path, monkeypatch):
-    """Keep existing files and never publish an incomplete download."""
+    """Keep existing files and never publish an incomplete download.
+
+    Args:
+        tmp_path (Path): Temporary directory for this experiment.
+        monkeypatch (pytest.MonkeyPatch): Scope patches and restore the original behavior after the test.
+    """
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(files, "urlopen", lambda *args, **kwargs: io.BytesIO(b"bad download"))
     with pytest.raises(ValueError, match="SHA-256"):
@@ -65,17 +100,26 @@ def test_download_rejects_corruption(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("payload", [{"weight": torch.zeros(1)}, {"state_dict": {}}, {"kind": "unknown", "state_dict": {}}])
 def test_rejects_incompatible_archives(tmp_path, payload):
-    """Only explicitly versioned exports and training snapshots are accepted."""
+    """Only explicitly versioned exports and training snapshots are accepted.
+
+    Args:
+        tmp_path (Path): Temporary directory for this experiment.
+        payload (dict): Malformed payload to reject before loading a network.
+    """
     path = tmp_path / "unrecognized.pt"
-    save_checkpoint(path, payload)
+    torch.save(payload, path)
     with pytest.raises(ValueError, match="Expected"):
         load_model(path, torch.device("cpu"))
-    with pytest.raises(ValueError, match="Expected"):
-        read_checkpoint(path)
 
 
 def test_download_model_name_and_reuse(tmp_path, monkeypatch, capsys):
-    """Use the recipe name for the CLI, verified cache and prediction default."""
+    """Use the recipe name for the CLI, verified cache and prediction default.
+
+    Args:
+        tmp_path (Path): Temporary directory for this experiment.
+        monkeypatch (pytest.MonkeyPatch): Scope patches and restore the original behavior after the test.
+        capsys (pytest.CaptureFixture): Captured CLI output and diagnostics.
+    """
     from arbsr.cli import main
 
     monkeypatch.chdir(tmp_path)
@@ -83,7 +127,12 @@ def test_download_model_name_and_reuse(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(files, "SHA256", hashlib.sha256(payload).hexdigest())
 
     def fetch(url, *, timeout):
-        """Require the model asset from this project's versioned release."""
+        """Require the model asset from this project's versioned release.
+
+        Args:
+            url (str): Requested release asset URL.
+            timeout (int): Maximum time allowed for the request, in seconds.
+        """
         assert url == "https://github.com/Lornatang/arbsr/releases/download/v1.0.0/arbrcan.pt"
         return io.BytesIO(payload)
 
@@ -96,3 +145,50 @@ def test_download_model_name_and_reuse(tmp_path, monkeypatch, capsys):
     assert files.download_weights("arbrcan") == expected
     with pytest.raises(ValueError, match="Unknown model"):
         files.download_weights("unknown")
+
+
+def test_initialization_export(tmp_path, sample_config):
+    """Check standalone strict weights and matching architecture before training.
+
+    Args:
+        tmp_path (Path): Temporary directory for this experiment.
+        sample_config (Config): Small model, synthetic training originals and two local benchmarks.
+    """
+    from dataclasses import replace
+
+    path = tmp_path / "custom.pt"
+    cfg = replace(sample_config.model, initial_weights=str(path))
+    model = initialize_model(sample_config.model, None)
+    save_weights(path, model)
+    assert set(torch.load(path, weights_only=True)) == {"kind", "architecture", "parameters"}
+    restored = initialize_model(cfg, None)
+    assert restored.training
+    torch.testing.assert_close(restored.state_dict(), model.state_dict(), rtol=0, atol=0)
+    with pytest.raises(ValueError, match="architecture"):
+        initialize_model(replace(cfg, num_rg=2), None)
+
+
+def test_initialization_backbone_is_authenticated(tmp_path, monkeypatch):
+    """Reject arbitrary code in an unauthenticated RCAN initializer.
+
+    Args:
+        tmp_path (Path): Temporary directory for this experiment.
+        monkeypatch (pytest.MonkeyPatch): Scope patches and restore the original behavior after the test.
+    """
+    from arbsr.config import ModelConfig
+
+    path = tmp_path / "rcan-x4.pt"
+    path.write_bytes(b"bad")
+    monkeypatch.setattr(torch, "load", lambda *args, **kwargs: pytest.fail("unverified archive"))
+    with pytest.raises(ValueError, match="SHA-256"):
+        initialize_model(ModelConfig(initial_weights=str(path)), None)
+
+
+def test_best_selection():
+    """Maximize PSNR and minimize LPIPS independently. Keep earlier weights on ties."""
+    state = TrainingProgress()
+    assert state.finish_epoch(20, 0.9, 0.3) == ["psnr", "lpips"]
+    assert state.finish_epoch(20, 0.95, 0.3) == []
+    assert state.finish_epoch(21, 0.8, 0.32) == ["psnr"]
+    assert state.finish_epoch(19, 0.75, 0.25) == ["lpips"]
+    assert (state.best_psnr, state.best_ssim, state.best_lpips) == (21, 0.95, 0.25)

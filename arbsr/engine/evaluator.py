@@ -1,4 +1,4 @@
-# Copyright 2022 Dakewe Biotech Corporation. All Rights Reserved.
+# Copyright Larry. All Rights Reserved.
 # Licensed under the Apache License, Version 2.0 (the "License");
 #   you may not use this file except in compliance with the License.
 #   You may obtain a copy of the License at
@@ -11,71 +11,145 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-import math
+from collections.abc import Iterable, Mapping
+from dataclasses import replace
+from math import ceil
 from pathlib import Path
-from typing import NamedTuple
+from statistics import fmean
 
 import torch
 from torch import nn
+from torch.utils.data import DataLoader
 
-from arbsr.config import Config, DataConfig, load_config
-from arbsr.data.dataset import PairedDataset
-from arbsr.engine.runtime import select_device
-from arbsr.metrics.quality import PSNR, SSIM
+from arbsr.config import PRETRAINED_DIR, BenchmarkSource, Config, load_config
+from arbsr.data.dataset import BenchmarkDataset
+from arbsr.metrics.quality import EvaluationResult, compute_psnr_ssim, load_lpips_model
 from arbsr.utils.checkpoint import load_model
-from arbsr.utils.files import WEIGHTS
 from arbsr.utils.image import save_image, tensor_to_bgr
 
-
-class Scores(NamedTuple):
-    """Store unrounded per-image means for model selection."""
-
-    psnr: float
-    ssim: float
+from .runtime import reduce_sum, select_device
 
 
 @torch.inference_mode()
-def score_model(model: nn.Module, pairs: PairedDataset, data: DataConfig, device: torch.device, output: Path | None = None) -> Scores:
-    """Evaluate the base network in FP32 using the same protocol for training and testing."""
+def evaluate_batches(
+    model: nn.Module,
+    loaders: Mapping[str, Iterable[dict]],
+    config: Config,
+    device: torch.device,
+    output: Path | None = None,
+    lpips_model: nn.Module | None = None,
+    distributed: bool = False,
+) -> EvaluationResult:
+    """Measure image quality for a model in evaluation mode.
+
+    Each dataset contributes equally to the overall mean, regardless of its
+    image count. Saving predictions does not change the metric inputs.
+
+    Args:
+        model (nn.Module): Model on the evaluation device.
+        loaders (Mapping[str, Iterable[dict]]): Named batches of LR inputs, GT targets and filenames.
+        config (Config): Recipe specifying the border crop and luminance policy.
+        device (torch.device): Device for the image batches and score accumulators.
+        output (Path | None, optional): Parent directory for per-dataset predictions.
+        lpips_model (nn.Module | None, optional): LPIPS model accepting full RGB images
+            scaled to [-1, 1]. Omit to compute only PSNR and SSIM.
+        distributed (bool, optional): Sum each benchmark's scores and counts across disjoint rank partitions.
+
+    Returns:
+        EvaluationResult: Per-dataset counts and scores plus the mean of each metric.
+
+    Raises:
+        ValueError: If a loader is empty, a score is non-finite or a pair is invalid.
+    """
     model.eval()
-    psnr = PSNR(data.scale, data.y_only).to(device)
-    ssim = SSIM(data.scale, data.y_only).to(device)
-    total_psnr = total_ssim = 0.0
-    for index, path in enumerate(pairs.gt):
-        pair = pairs[index]
-        lr = pair["lr"].unsqueeze(0).to(device)
-        gt = pair["gt"].unsqueeze(0).to(device)
-        if tuple(s * data.scale for s in lr.shape[-2:]) != gt.shape[-2:]:
-            raise ValueError(f"Scale mismatch for {path.name}: LR {lr.shape}, GT {gt.shape}, scale {data.scale}")
-        sr = model(lr, data.scale, data.scale)
-        total_psnr += psnr(sr, gt).item()
-        total_ssim += ssim(sr, gt).item()
-        if not math.isfinite(total_psnr + total_ssim):
-            raise ValueError(f"Non-finite scores for {path.name}")
-        if output is not None:
-            save_image(output / path.name, tensor_to_bgr(sr[0]))
-    return Scores(total_psnr / len(pairs), total_ssim / len(pairs))
+    ev = config.evaluation
+    border = (ceil(ev.width), ceil(ev.height))
+    metrics = ["psnr", "ssim"] + (["lpips"] if lpips_model is not None else [])
+    datasets = {}
+    for name, loader in loaders.items():
+        totals = torch.zeros(len(metrics) + 1, device=device, dtype=torch.float64)
+        count = 0
+        for batch in loader:
+            lr = batch["lr"].to(device, non_blocking=True)
+            gt = batch["gt"].to(device, non_blocking=True)
+            sr = model(lr, ev.width, ev.height)
+            scores = list(compute_psnr_ssim(sr, gt, border, ev.y_only, paper=ev.generate_pairs))
+            if lpips_model is not None:
+                # LPIPS needs the full RGB image, independent of the luminance metric protocol.
+                scores.append(lpips_model(sr * 2 - 1, gt * 2 - 1).flatten())
+            totals[:-1] += torch.stack(scores).sum(dim=1, dtype=torch.float64)
+            count += len(sr)
+            if output:
+                for filename, image in zip(batch["name"], sr, strict=True):
+                    save_image(Path(output, name, filename), tensor_to_bgr(image.mul(255).round() / 255 if ev.generate_pairs else image))
+        totals[-1] = count
+        if distributed:
+            totals = reduce_sum(totals)
+        totals = totals.cpu()
+        count = int(totals[-1].item())
+        if not count or not torch.isfinite(totals).all():
+            raise ValueError(f"Empty or non-finite scores for {name}")
+        datasets[name] = dict(zip(metrics, (totals[:-1] / count).tolist(), strict=True), num_images=count)
+    mean = {key: fmean(scores[key] for scores in datasets.values()) for key in metrics}
+    return {"datasets": datasets, "mean": mean}
 
 
 def evaluate(
-    config: str | Path | Config = "arbrcan", *, weights: str | Path = WEIGHTS, device: str = "auto", output: str | Path | None = None
-) -> Scores:
-    """Score matching full-resolution image pairs.
+    config: Config | str | Path = "arbrcan",
+    weights: str | Path | None = None,
+    device: str = "auto",
+    output: str | Path | None = None,
+    *,
+    datasets: list[str] | None = None,
+    lpips: bool = False,
+    width: float | None = None,
+    height: float | None = None,
+    paper: bool | None = None,
+) -> EvaluationResult:
+    """Evaluate ArbRCAN on stored pairs or synthesize LR images at arbitrary scales.
 
     Args:
-        config: Built-in recipe, YAML path or validated configuration.
-        weights: Pretrained weights or model export.
-        device: Automatic selection, CPU or a CUDA device.
-        output: Optional destination for predicted images.
+        config (Config | str | Path): Validated recipe or path to a YAML file.
+        weights (str | Path | None, optional): Model weights. Defaults to the
+            local file named after the recipe in the pretrained model directory.
+        device (str, optional): CPU, CUDA device or automatic device selection.
+        output (str | Path | None, optional): Directory for reconstructed images,
+            grouped by benchmark name.
+        datasets (list[str] | None, optional): Configured names, Hub IDs or local
+            snapshots. Defaults to all benchmarks in the recipe.
+        width: Horizontal factor. Also sets height when supplied alone.
+        height: Vertical factor. Defaults to the recipe when both axes are omitted.
+        paper: Generate aligned pairs and quantize outputs even for integer scales.
+        lpips (bool, optional): Include the full-image RGB LPIPS distance.
 
     Returns:
-        Per-image means for PSNR in dB and SSIM.
+        EvaluationResult: Image counts, quality scores and equally weighted benchmark means.
+
+    Raises:
+        FileNotFoundError: If the requested weights or local split cannot be found.
+        ValueError: If a scale is invalid or a benchmark fails validation.
     """
+    recipe = load_config(config)
+    ev = recipe.evaluation
+    recipe = replace(
+        recipe,
+        evaluation=replace(
+            ev,
+            width=width if width is not None else ev.width,
+            height=height if height is not None else width if width is not None else ev.height,
+            paper=ev.paper if paper is None else paper,
+        ),
+    )
+    if datasets is not None:
+        sources = {src.name: src for src in recipe.evaluation.benchmarks}
+        sources.update({src.dataset: src for src in recipe.evaluation.benchmarks})
+        selected = tuple(sources.get(name) or BenchmarkSource(name) for name in datasets)
+        recipe = replace(recipe, evaluation=replace(recipe.evaluation, benchmarks=selected))
     target = select_device(device)
-    data = load_config(config).data
-    output = Path(output) if output is not None else None
-    if output is not None and output.resolve() in {Path(p).resolve() for p in (data.gt, data.lr, data.train)}:
-        raise ValueError("Evaluation output cannot overwrite input images")
-    pairs = PairedDataset(data.gt, data.lr)
-    model = load_model(weights, target)
-    return score_model(model, pairs, data, target, output)
+    model = load_model(weights or Path(PRETRAINED_DIR, f"{recipe.name}.pt"), target)
+    loaders = {}
+    for src in recipe.evaluation.benchmarks:
+        if output and Path(src.dataset).is_dir() and Path(output, src.name).resolve().is_relative_to(Path(src.dataset).resolve()):
+            raise ValueError("Evaluation output cannot overwrite inputs")
+        loaders[src.name] = DataLoader(BenchmarkDataset(src, recipe.evaluation), batch_size=1)
+    return evaluate_batches(model, loaders, recipe, target, Path(output) if output else None, load_lpips_model(target) if lpips else None)

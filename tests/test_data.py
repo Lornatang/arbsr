@@ -1,4 +1,4 @@
-# Copyright 2022 Dakewe Biotech Corporation. All Rights Reserved.
+# Copyright Larry. All Rights Reserved.
 # Licensed under the Apache License, Version 2.0 (the "License");
 #   you may not use this file except in compliance with the License.
 #   You may obtain a copy of the License at
@@ -11,80 +11,130 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
+from dataclasses import replace
+from pathlib import Path
 
-import cv2
 import numpy as np
 import pytest
+import torch
+from conftest import encode_image, make_image_pair, write_shard
 
-from arbsr.data.dataset import PairedDataset
-from arbsr.data.prepare import prepare
-
-
-def test_pairs_reject_different_names(tmp_path):
-    """Reject equal-sized directories with different image names."""
-    for name in ("gt", "lr"):
-        directory = tmp_path / name
-        directory.mkdir()
-        cv2.imwrite(str(directory / f"{name}.png"), np.zeros((8, 8, 3), np.uint8))
-    with pytest.raises(ValueError, match="paired"):
-        PairedDataset(tmp_path / "gt", tmp_path / "lr")
+from arbsr.config import BenchmarkSource
+from arbsr.data.dataset import BenchmarkDataset, TrainingDataset, build_training_data, prepare_batch
 
 
-def test_prepare_preserves_existing_files(tmp_path):
-    """A failed preparation must leave unrelated data untouched."""
-    output = tmp_path / "output"
-    output.mkdir()
-    marker = output / "marker"
-    marker.write_bytes(b"keep")
-    with pytest.raises((FileExistsError, FileNotFoundError, ValueError)):
-        prepare(tmp_path / "missing", output, 8, 4, 1)
-    assert marker.read_bytes() == b"keep"
+def test_training_batches(sample_config):
+    """Check deterministic crops, per-step scales and exact alignment on both axes.
 
-
-def test_pairs_match_rgb_and_ignore_sidecars(tmp_path):
-    """Read corresponding normalized pixels regardless of creation order."""
-    for name, order in (("gt", [1, 2]), ("lr", [2, 1])):
-        directory = tmp_path / name
-        directory.mkdir()
-        for i in order:
-            image = np.full((12, 14, 3), (i, 0, 255), np.uint8)
-            cv2.imwrite(str(directory / f"{i}.png"), image)
-    (directory / "notes.txt").touch()
-    data = PairedDataset(tmp_path / "gt", tmp_path / "lr")
-    assert len(data) == 2
-    assert data[0]["gt"][:, 0, 0].tolist() == pytest.approx([1, 0, 1 / 255])
-    assert data[1]["gt"].equal(data[1]["lr"])
-
-
-def test_sample_batch_shared_crop_and_quantization(monkeypatch):
-    """Check width-first scales, common crop offsets and 8-bit rounding."""
-    import torch
-
-    from arbsr.data.dataset import sample_batch
-
-    choices = iter([1.5, 2.0])
-    monkeypatch.setattr("random.choice", lambda _: next(choices))
-    torch.manual_seed(12)
-    batch = torch.rand(1, 3, 16, 16).expand(2, -1, -1, -1)
-    lr, gt, width, height = sample_batch(batch, 8, [1.5, 2.0])
-    assert (width, height) == (1.5, 2.0)
-    assert gt.shape == (2, 3, 16, 12) and gt[0].equal(gt[1])
-    assert lr.shape == (2, 3, 8, 8)
+    Args:
+        sample_config (Config): Small model, synthetic training originals and two local benchmarks.
+    """
+    cfg = sample_config
+    loader, valid, meta = build_training_data(cfg, torch.device("cpu"))
+    assert meta["train"]["num_images"] == 3 and len(valid["B"]) == 2
+    loader.batch_sampler.epoch = 2
+    first = next(iter(loader))
+    torch.testing.assert_close(first["gt"], next(iter(loader))["gt"])
+    lr, gt, w, h = prepare_batch(first, 10, torch.device("cpu"))
+    assert lr.shape == (2, 3, 10, 10) and gt.shape == (2, 3, round(10 * h), round(10 * w))
     assert 0 <= lr.min() <= lr.max() <= 1
     assert (lr * 255).round().equal(lr * 255)
 
 
-def test_prepare_publishes_only_complete_directories(tmp_path):
-    """Propagate worker errors, preserve dotted stems and avoid partial datasets."""
-    raw = tmp_path / "raw"
-    raw.mkdir()
-    cv2.imwrite(str(raw / "a.b.png"), np.zeros((12, 12, 3), np.uint8))
-    output = tmp_path / "patches"
-    corrupt = raw / "corrupt.png"
-    corrupt.write_bytes(b"not an image")
-    with pytest.raises(ValueError, match="corrupt"):
-        prepare(raw, output, 8, 4, 2)
-    assert not output.exists()
-    corrupt.unlink()
-    assert prepare(raw, output, 8, 4, 2) == 4
-    assert sorted(p.name for p in output.iterdir()) == [f"a.b_{i:04d}.png" for i in range(1, 5)]
+def test_distributed_partition(sample_config):
+    """Give ranks unique rows, the same shape and full metadata, including empty validation partitions.
+
+    Args:
+        sample_config (Config): Small model, synthetic training originals and two local benchmarks.
+    """
+    parts = [build_training_data(sample_config, torch.device("cpu"), rank=r, world_size=2) for r in range(2)]
+    assert parts[0][2] == parts[1][2] and not parts[1][1]["A"]
+    for a, b in zip(parts[0][0], parts[1][0], strict=True):
+        assert a["name"] != b["name"] and a["gt"].shape == b["gt"].shape
+    with pytest.raises(ValueError, match="divisible"):
+        build_training_data(sample_config, torch.device("cpu"), world_size=3)
+
+
+def test_overlap_and_track_filter(sample_config):
+    """Reject identical bytes across splits and missing HR tracks.
+
+    Args:
+        sample_config (Config): Small model, synthetic training originals and two local benchmarks.
+    """
+    cfg = sample_config
+    with pytest.raises(ValueError, match="HR images"):
+        TrainingDataset(replace(cfg, data=replace(cfg.data, hr_prefix="missing/")))
+    path = Path(cfg.data.train.dataset)
+    rows = [{"filename": f"{i}.png", "image": make_image_pair(value=i)["gt"]} for i in range(2)]
+    write_shard(path, rows, "validation-00000-of-00001.parquet")
+    with pytest.raises(ValueError, match="overlap"):
+        build_training_data(cfg, torch.device("cpu"))
+
+
+def test_select_or_generate_pairs(sample_config, tmp_path):
+    """Use the stored pair or generate a non-uniform pair from the highest coverage GT.
+
+    Args:
+        sample_config (Config): Small model, synthetic training originals and two local benchmarks.
+        tmp_path (Path): Temporary directory for this experiment.
+    """
+    ev = sample_config.evaluation
+    source = ev.benchmarks[0]
+    assert BenchmarkDataset(source, ev)[0]["lr"].shape == (3, 32, 40)
+    fractional = replace(ev, width=2.5, height=3)
+    for row in [{"filename": "x.png", "image": encode_image(np.zeros((64, 80, 3), np.uint8))}, make_image_pair()]:
+        root = tmp_path / ("raw" if "image" in row else "paired")
+        write_shard(root, [row])
+        pair = BenchmarkDataset(BenchmarkSource(str(root)), fractional)[0]
+        assert pair["lr"].shape == (3, 20, 32) and pair["gt"].shape == (3, 60, 80)
+
+
+@pytest.mark.parametrize("problem", ["shard", "names", "size", "degradation", "scale", "count", "bytes", "traversal"])
+def test_invalid_benchmarks(problem, tmp_path, sample_config):
+    """Require complete shards, unambiguous names and decodable, aligned images.
+
+    Args:
+        problem (str): Defect introduced into the synthetic benchmark.
+        tmp_path (Path): Temporary directory for this experiment.
+        sample_config (Config): Small model, synthetic training originals and two local benchmarks.
+    """
+    row = make_image_pair()
+    if problem == "size":
+        row["gt"] = make_image_pair(scale=3)["gt"]
+    elif problem == "bytes":
+        row["lr"]["bytes"] = b"invalid"
+    elif problem == "traversal":
+        row["filename"] = "../a.png"
+    elif problem == "scale":
+        row["scale"] = 2.0
+    elif problem == "degradation":
+        row["degradation"] = "unknown"
+    rows = [row, row] if problem == "names" else [row]
+    write_shard(tmp_path, rows, "test-00000-of-00002.parquet" if problem == "shard" else "test-00000-of-00001.parquet")
+    source = BenchmarkSource(str(tmp_path), expected_count=2 if problem == "count" else None)
+    with pytest.raises(ValueError):
+        BenchmarkDataset(source, sample_config.evaluation)[0]
+
+
+def test_training_scale_grid():
+    """Restrict the first epoch to integer SR and sample all 60 ordered pairs thereafter."""
+    from arbsr.data.dataset import INTEGER_SCALES, TRAINING_SCALES, sample_scale
+
+    assert set(INTEGER_SCALES) == {(2, 2), (3, 3), (4, 4)}
+    assert len(set(TRAINING_SCALES)) == len(TRAINING_SCALES) == 60
+    assert sum(w == h for w, h in TRAINING_SCALES) == 30
+    assert all(w == h or (int(w * 2) == w * 2 and int(h * 2) == h * 2) for w, h in TRAINING_SCALES)
+    assert {sample_scale(42, 0, i) for i in range(1000)} == set(INTEGER_SCALES)
+    assert {sample_scale(42, 1, i) for i in range(1000)} == set(TRAINING_SCALES)
+
+
+def test_extrapolation_without_stored_pairs(sample_config):
+    """Support unseen integer factors in addition to fractional scales.
+
+    Args:
+        sample_config (Config): Small model, synthetic training originals and two local benchmarks.
+    """
+    ev = replace(sample_config.evaluation, width=5, height=5)
+    pair = BenchmarkDataset(ev.benchmarks[0], ev)[0]
+    assert pair["lr"].shape == (3, 12, 16)
+    assert pair["gt"].shape == (3, 60, 80)

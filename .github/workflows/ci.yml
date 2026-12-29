@@ -87,5 +87,8 @@ jobs:
           from arbsr.utils.files import SHA256, WEIGHTS
 
           assert len(SHA256) == 64 and WEIGHTS.name == "arbrcan.pt"
-          assert load_config("arbrcan").data.scale == 4
+          recipe = load_config("arbrcan")
+          assert recipe.evaluation.width == recipe.evaluation.height == 4
+          assert recipe.data.train.dataset == "ChangyuLiu/DIV2K"
+          assert len(recipe.evaluation.benchmarks) == 4
           PY

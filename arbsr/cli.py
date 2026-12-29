@@ -1,4 +1,4 @@
-# Copyright 2022 Dakewe Biotech Corporation. All Rights Reserved.
+# Copyright Larry. All Rights Reserved.
 # Licensed under the Apache License, Version 2.0 (the "License");
 #   you may not use this file except in compliance with the License.
 #   You may obtain a copy of the License at
@@ -13,23 +13,22 @@
 # ==============================================================================
 import argparse
 import json
+import os
 from pathlib import Path
 
-from .utils.files import WEIGHTS, download_weights
+from .utils.files import BACKBONE, WEIGHTS, download_weights
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Parse commands without importing PyTorch or TensorBoard for help."""
+    """Parse commands without importing PyTorch or TensorBoard for help.
+
+    Args:
+        argv (list[str] | None, optional): Command arguments without the executable. Defaults to the process arguments.
+    """
     parser = argparse.ArgumentParser(prog="arbsr", description="Scale-arbitrary image super-resolution in PyTorch")
     commands = parser.add_subparsers(dest="task", required=True)
     download = commands.add_parser("download", help="Download and verify pretrained models")
-    download.add_argument("model", choices=[WEIGHTS.stem], help="Pretrained model name")
-    prepare = commands.add_parser("prepare", help="Extract training patches from high-resolution images")
-    prepare.add_argument("--input", type=Path, default=Path("datasets/DIV2K/original/DIV2K_train_HR"))
-    prepare.add_argument("--output", type=Path, default=Path("datasets/DIV2K/ArbSR/train"))
-    prepare.add_argument("--size", type=int, default=544)
-    prepare.add_argument("--step", type=int, default=272)
-    prepare.add_argument("--workers", type=int, default=4)
+    download.add_argument("model", choices=[WEIGHTS.stem, BACKBONE.stem, "all"], help="Pretrained model name")
     training = commands.add_parser("train", help="Train or resume a model")
     evaluation = commands.add_parser("evaluate", help="Score paired LR and GT images")
     prediction = commands.add_parser("predict", help="Upscale a file or image directory")
@@ -37,35 +36,61 @@ def main(argv: list[str] | None = None) -> None:
         command.add_argument("--device", default="auto", help="auto, cpu or a CUDA device such as cuda:0")
     for command in (training, evaluation):
         command.add_argument("--config", type=Path, default=Path("arbrcan"), help="Built-in recipe name or YAML path")
+    training.add_argument("--output", type=Path, default=Path("results/train"), help="Root for new run directories")
     start = training.add_mutually_exclusive_group()
     start.add_argument("--resume", type=Path, help="Continue a run from last.pt")
     start.add_argument("--initial-weights", type=Path, help="Start a new run from pretrained weights")
     for command in (evaluation, prediction):
         command.add_argument("--weights", type=Path, default=WEIGHTS, help="Model weights (default: arbrcan.pt)")
+        command.add_argument("--width", type=float, help="Horizontal factor (also sets height when supplied alone)")
+        command.add_argument("--height", type=float, help="Vertical scale factor")
+    evaluation.add_argument("--datasets", nargs="+", help="Benchmark names, Hub IDs or local Parquet snapshots")
+    evaluation.add_argument(
+        "--paper", action="store_true", default=None, help="Generate aligned pairs and quantize predictions for integer scales too"
+    )
+    evaluation.add_argument("--lpips", action="store_true", help="Include RGB LPIPS (train extra)")
     evaluation.add_argument("--output", type=Path, help="Save the predictions used for evaluation")
     prediction.add_argument("--input", type=Path, required=True, help="Source file or directory")
     prediction.add_argument("--output", type=Path, required=True, help="Destination file or directory")
-    prediction.add_argument("--width", type=float, default=4, help="Horizontal scale factor (default: 4)")
-    prediction.add_argument("--height", type=float, help="Vertical scale factor (defaults to the horizontal factor)")
+    prediction.add_argument("--batch-size", type=int, default=1, help="Maximum folder batch size")
+    prediction.add_argument("--tile-size", type=int, help="LR tile size")
+    prediction.add_argument("--tile-overlap", type=int, help="LR context per edge (default: 32)")
     args = parser.parse_args(argv)
     if args.task == "download":
-        print(download_weights(args.model))
-    elif args.task == "prepare":
-        from .data.prepare import prepare as extract_patches
-
-        print(extract_patches(args.input, args.output, args.size, args.step, args.workers))
+        for model in (WEIGHTS.stem, BACKBONE.stem) if args.model == "all" else (args.model,):
+            print(download_weights(model))
     elif args.task == "train":
         from .engine.trainer import train
 
-        print(train(args.config, device=args.device, resume=args.resume, initial_weights=args.initial_weights))
+        run = train(args.config, device=args.device, output=args.output, resume=args.resume, initial_weights=args.initial_weights)
+        if int(os.environ.get("RANK", "0")) == 0:
+            print(run)
     elif args.task == "evaluate":
         from .engine.evaluator import evaluate
 
-        scores = evaluate(args.config, weights=args.weights, device=args.device, output=args.output)
-        print(json.dumps(scores._asdict(), indent=2))
+        scores = evaluate(
+            args.config,
+            weights=args.weights,
+            device=args.device,
+            output=args.output,
+            datasets=args.datasets,
+            lpips=args.lpips,
+            width=args.width,
+            height=args.height,
+            paper=args.paper,
+        )
+        print(json.dumps(scores, indent=2))
     else:
         from .engine.predictor import Predictor
 
-        predictor = Predictor(args.weights, args.device, width=args.width, height=args.height)
+        predictor = Predictor(
+            args.weights,
+            args.device,
+            width=4 if args.width is None else args.width,
+            height=args.height,
+            batch_size=args.batch_size,
+            tile_size=args.tile_size,
+            tile_overlap=args.tile_overlap,
+        )
         predictor.predict(args.input, args.output)
         print(args.output)

@@ -1,4 +1,4 @@
-# Copyright 2022 Dakewe Biotech Corporation. All Rights Reserved.
+# Copyright Larry. All Rights Reserved.
 # Licensed under the Apache License, Version 2.0 (the "License");
 #   you may not use this file except in compliance with the License.
 #   You may obtain a copy of the License at
@@ -11,53 +11,85 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-import subprocess
-import sys
+from dataclasses import asdict, replace
 
 import pytest
+import yaml
 
-from arbsr import load_config
+from arbsr.config import BenchmarkSource, ModelConfig, load_config
 
 
-def test_recipe_overrides_are_local(tmp_path):
-    """Preserve the original defaults unless a field is explicitly changed."""
-    path = tmp_path / "recipe.yaml"
-    path.write_text("training: {epochs: 2, workers: 0}")
-    modified = load_config(path)
-    default = load_config()
-    assert default.model.channels == 64 and default.model.num_rg == 10 and default.model.num_rcab == 20
-    assert default.training.epochs == 1000 and default.training.workers == 4
-    assert default.training.scales == tuple(i / 10 for i in range(11, 41))
-    assert modified.training.epochs == 2 and modified.training.workers == 0
-    assert modified.training.step_size == default.training.step_size == 200
-    assert modified.data.scale == 4 and modified.data.y_only
+def test_recipe_defaults():
+    """Pin the training protocol and Hub snapshots."""
+    cfg = load_config()
+    assert (cfg.data.train.dataset, cfg.data.hr_prefix, cfg.data.expected_count) == ("ChangyuLiu/DIV2K", "DIV2K_train_HR/", 800)
+    assert (cfg.train.epochs, cfg.train.steps_per_epoch, cfg.data.batch_size, cfg.data.patch_size) == (150, 1000, 16, 50)
+    assert (cfg.optimizer.warmup_lr, cfg.optimizer.lr, cfg.optimizer.milestones) == (5e-5, 1e-4, (30, 60, 90, 120))
+    assert [s.name for s in cfg.evaluation.benchmarks] == ["Set5", "Set14", "BSD100", "Urban100"]
+    assert all(len(s.revision) == 40 for s in (cfg.data.train, *cfg.evaluation.benchmarks))
+    assert cfg.model.architecture == ModelConfig().architecture and cfg.name == "arbrcan"
+
+
+def test_recipe_round_trip(tmp_path, sample_config):
+    """Read all YAML sections, rejecting stale fields and unknown keys.
+
+    Args:
+        tmp_path (Path): Temporary directory for this experiment.
+        sample_config (Config): Small model, synthetic training originals and two local benchmarks.
+    """
+    path = tmp_path / "run.yaml"
+    data = asdict(sample_config)
+    path.write_text(yaml.safe_dump(data))
+    assert load_config(path) == sample_config
+    for invalid in ({"training": {}}, {"model": {"scale": 4}}, {"data": {}}, {"optimizer": {"milestones": [3, 3]}}, {"evaluation": None}):
+        path.write_text(yaml.safe_dump(data | invalid))
+        with pytest.raises(ValueError, match="Invalid recipe"):
+            load_config(path)
 
 
 @pytest.mark.parametrize(
-    "setting, field",
+    "section,field,value",
     [
-        ("training: {batch_size: true}", "batch_size"),
-        ("training: {scales: []}", "scales"),
-        ("training: {betas: [0.5, 1]}", "betas"),
-        ("training: {gamma: .nan}", "gamma"),
-        ("training: {learning_rate: .inf}", "learning_rate"),
-        ("model: {channels: 4}", "channels"),
-        ("data: {y_only: 1}", "y_only"),
-        ("data: {scale: false}", "scale"),
-        ("data: {typo: 4}", "typo"),
-        ("output: ''", "output"),
+        ("train", "amp", "no"),
+        ("train", "epochs", True),
+        ("train", "steps_per_epoch", 0),
+        ("train", "ema_decay", 1.0),
+        ("data", "workers", -1),
+        ("data", "batch_size", 0),
+        ("data", "patch_size", 1),
+        ("model", "num_rg", 0),
+        ("model", "channels", 4),
+        ("optimizer", "eps", 0),
+        ("optimizer", "lr", float("nan")),
+        ("optimizer", "milestones", (2, 1)),
+        ("loss", "pixel", 0),
+        ("evaluation", "width", float("inf")),
+        ("evaluation", "height", 0.5),
+        ("evaluation", "selection_metric", "unknown"),
+        ("evaluation", "benchmarks", (BenchmarkSource("x/A"), BenchmarkSource("a"))),
     ],
 )
-def test_recipe_rejects_invalid_values(setting, field, tmp_path):
-    """Identify the invalid field before accessing datasets or creating log files."""
-    path = tmp_path / "recipe.yaml"
-    path.write_text(setting)
-    with pytest.raises(ValueError, match=field):
-        load_config(path)
+def test_invalid_recipe(section, field, value):
+    """Reject invalid values before loading weights or data.
+
+    Args:
+        section (str): Recipe section to update.
+        field (str): Field under validation.
+        value (object): Invalid value for the chosen field.
+    """
+    with pytest.raises(ValueError):
+        replace(getattr(load_config(), section), **{field: value})
 
 
-@pytest.mark.parametrize("entry", [[], ["download"], ["prepare"], ["train"], ["evaluate"], ["predict"]])
-def test_cli_help(entry):
-    """Keep every subcommand discoverable through the package entry point."""
-    result = subprocess.run([sys.executable, "-m", "arbsr", *entry, "--help"], capture_output=True, text=True, check=True)
-    assert "usage: arbsr" in result.stdout
+def test_resume_settings(sample_config):
+    """Allow only operational changes and a new epoch target.
+
+    Args:
+        sample_config (Config): Small model, synthetic training originals and two local benchmarks.
+    """
+    cfg = sample_config
+    other = replace(
+        cfg, train=replace(cfg.train, epochs=3, log_interval=4), data=replace(cfg.data, workers=1), model=replace(cfg.model, initial_weights="x.pt")
+    )
+    assert cfg.build_resume_settings() == other.build_resume_settings()
+    assert cfg.build_resume_settings() != replace(cfg, evaluation=replace(cfg.evaluation, width=3)).build_resume_settings()

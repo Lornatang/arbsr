@@ -1,4 +1,4 @@
-# Copyright 2022 Dakewe Biotech Corporation. All Rights Reserved.
+# Copyright Larry. All Rights Reserved.
 # Licensed under the Apache License, Version 2.0 (the "License");
 #   you may not use this file except in compliance with the License.
 #   You may obtain a copy of the License at
@@ -27,7 +27,13 @@ from arbsr.models.networks import ArbRCAN
     ],
 )
 def test_model_scales_and_gradients(shape, scales, expected):
-    """Scale width and height independently with finite gradients."""
+    """Scale width and height independently with finite gradients.
+
+    Args:
+        shape (tuple[int, int]): LR height and width.
+        scales (tuple[float, ...]): Horizontal and optional vertical scale factors.
+        expected (tuple[int, int]): Expected output height and width.
+    """
     torch.manual_seed(1729)
     model = ArbRCAN(channels=8, reduce_channels=2, num_rcab=1, num_rg=1)
     x = torch.rand(2, 3, *shape, requires_grad=True)
@@ -54,7 +60,11 @@ def test_arbrcan_uses_reciprocal_height_first():
 
 @pytest.mark.parametrize("scale", [0, -1, float("nan"), float("inf"), 0.001])
 def test_invalid_scale_rejected(scale):
-    """Reject nonpositive, nonfinite and empty output dimensions before upsampling."""
+    """Reject nonpositive, nonfinite and empty output dimensions before upsampling.
+
+    Args:
+        scale (float): Invalid factor passed to the upsampler.
+    """
     model = ArbRCAN(channels=8, reduce_channels=2, num_rcab=1, num_rg=1)
     with pytest.raises(ValueError, match="[Ss]cale"):
         model(torch.rand(1, 3, 9, 11), 2, scale)

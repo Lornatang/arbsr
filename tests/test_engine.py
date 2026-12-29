@@ -1,4 +1,4 @@
-# Copyright 2022 Dakewe Biotech Corporation. All Rights Reserved.
+# Copyright Larry. All Rights Reserved.
 # Licensed under the Apache License, Version 2.0 (the "License");
 #   you may not use this file except in compliance with the License.
 #   You may obtain a copy of the License at
@@ -11,165 +11,329 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-from dataclasses import replace
+import csv
+import json
+import subprocess
+import sys
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import cv2
 import numpy as np
 import pytest
 import torch
+import torch.distributed as dist
+import yaml
+from conftest import make_image_pair, write_shard
 
-from arbsr.engine.evaluator import evaluate
-from arbsr.engine.predictor import Predictor
-from arbsr.engine.trainer import train
-from arbsr.utils.checkpoint import read_checkpoint, save_checkpoint
+from arbsr import Predictor, evaluate, train
+from arbsr.cli import main
+from arbsr.data.dataset import build_training_data, prepare_batch
+from arbsr.engine.runtime import TrainingContext
+from arbsr.engine.trainer import Trainer
+from arbsr.utils.checkpoint import initialize_model, load_model, save_weights
 
-
-def test_resume_reproduces_continuous_training(experiment, tmp_path):
-    """Compare every training component, history, and random stream exactly."""
-    full = replace(experiment, training=replace(experiment.training, epochs=2))
-    expected = read_checkpoint(train(replace(full, output=str(tmp_path / "full")), device="cpu") / "last.pt")
-    first = train(experiment, device="cpu")
-    resumed = train(full, device="cpu", resume=first / "last.pt")
-    actual = read_checkpoint(resumed / "last.pt")
-    assert actual.keys() == expected.keys()
-    for key, value in expected.items():
-        if key in {"state_dict", "ema_state_dict", "rng", "optimizer"}:
-            _assert_identical(actual[key], value)
-        else:
-            assert actual[key] == value
-    assert actual["updates"] == 4
-    assert len(list((resumed / "logs").glob("events.out.tfevents.*"))) == 2
-    assert len((resumed / "history.csv").read_text().splitlines()) == 3
-    scores = evaluate(full, weights=resumed / "model.pt", device="cpu", output=tmp_path / "images")
-    assert scores == (actual["history"][-1]["psnr"], actual["history"][-1]["ssim"])
-    export = resumed / "model.pt"
-    assert set(read_checkpoint(export, "arbsr.model.v2")) == {"kind", "architecture", "parameters", "state_dict"}
-    prediction = tmp_path / "prediction.png"
-    Predictor(export, "cpu", width=2).predict(Path(full.data.lr) / "0.png", prediction)
-    assert prediction.read_bytes() == (tmp_path / "images" / "0.png").read_bytes()
+CPU = torch.device("cpu")
 
 
-def test_bad_resume_preserves_output(experiment):
-    """Reject finished tasks and changed settings or data without writing any file."""
-    last = train(experiment, device="cpu") / "last.pt"
-    (last.parent / "history.csv").unlink()
-    (last.parent / "marker").write_bytes(b"untouched")
+@pytest.mark.parametrize("workers", [0, 1])
+def test_resume_reproduces_continuous_training(sample_config, tmp_path, workers):
+    """Compare all tensors, RNG streams, optimizer state, counters, history and exported weights.
+
+    Args:
+        sample_config (Config): Small model, synthetic training originals and two local benchmarks.
+        tmp_path (Path): Temporary directory for this experiment.
+        workers (int): Number of persistent data loader workers.
+    """
+    cfg = replace(sample_config, data=replace(sample_config.data, workers=workers))
+    target = replace(cfg, train=replace(cfg.train, epochs=2))
+    full = train(target, device="cpu", output=tmp_path)
+    run = train(cfg, device="cpu", output=tmp_path)
+    resumed = train(target, device="cpu", resume=run / "last.pt")
+    assert run == resumed != full
+    actual = torch.load(run / "last.pt", weights_only=True)
+    expected = torch.load(full / "last.pt", weights_only=True)
+    _assert_identical(actual, expected)
+    assert actual["progress"]["updates"] == 4 and len(actual["rows"]) == 2
+    assert len((run / "metrics.csv").read_text().splitlines()) == 3
+    assert [json.loads(s)["resume_epoch"] for s in (run / "history.jsonl").read_text().splitlines()] == [0, 1]
+    assert json.loads((run / "environment.json").read_text())["precision"] == "fp32"
+    assert list((run / "tensorboard" / "train").glob("events.out.tfevents.*"))
+    scores = evaluate(target, weights=run / "model.pt", device="cpu")
+    for key, value in scores["mean"].items():
+        assert value == actual["rows"][-1][key]
+    assert scores["mean"]["psnr"] == (scores["datasets"]["A"]["psnr"] + scores["datasets"]["B"]["psnr"]) / 2
+    assert set(actual["states"]) == {"optimizer", "model", "ema", "scheduler", "scaler"}
+
+
+def test_bad_resume_preserves_output(sample_config, tmp_path):
+    """Reject invalid targets, conflicting options, changed data or broken state before writing anything.
+
+    Args:
+        sample_config (Config): Small model, synthetic training originals and two local benchmarks.
+        tmp_path (Path): Temporary directory for this experiment.
+    """
+    cfg = sample_config
+    run = train(cfg, device="cpu", output=tmp_path)
+    path = run / "last.pt"
+    target = replace(cfg, train=replace(cfg.train, epochs=2))
+    (run / "best.pt").unlink()
+    (run / "metrics.csv").write_bytes(b"unchanged")
 
     def contents():
-        """Compare directory entries and exact bytes."""
-        return {p: p.read_bytes() if p.is_file() else None for p in last.parent.rglob("*")}
+        """Capture every existing artifact."""
+        return {f: f.read_bytes() for f in run.rglob("*") if f.is_file()}
 
     before = contents()
-    with pytest.raises(ValueError, match="target"):
-        train(experiment, device="cpu", resume=last)
-    with pytest.raises(ValueError, match="mutually exclusive"):
-        train(experiment, device="cpu", initial_weights=last, resume=last)
-    changed = replace(experiment.training, epochs=2, seed=1)
-    with pytest.raises(ValueError, match="settings"):
-        train(replace(experiment, training=changed), device="cpu", resume=last)
-    (Path(experiment.data.train) / "0.png").write_bytes(b"changed")
-    with pytest.raises(ValueError, match="data"):
-        train(replace(experiment, training=replace(changed, seed=0)), device="cpu", resume=last)
+    with pytest.raises(ValueError, match="higher"):
+        train(cfg, device="cpu", resume=path)
+    with pytest.raises(ValueError, match="either"):
+        train(target, device="cpu", resume=path, initial_weights=run / "model.pt")
+    with pytest.raises(ValueError, match="configuration"):
+        train(replace(target, optimizer=replace(cfg.optimizer, lr=0.003)), device="cpu", resume=path)
+    assert contents() == before
+    for defect in ("moments", "progress", "scheduler", "ema", "best", "tensor"):
+        data = torch.load(path, weights_only=True)
+        if defect == "moments":
+            data["states"]["optimizer"]["state"][0]["exp_avg"] = torch.zeros(1)
+        elif defect == "progress":
+            data["progress"]["step"] = 0
+        elif defect == "scheduler":
+            data["states"]["scheduler"]["last_epoch"] = 0
+        elif defect == "ema":
+            data["states"]["ema"]["n_averaged"].zero_()
+        elif defect == "tensor":
+            data["best"]["psnr"]["parameters"].pop("head.0.bias")
+        else:
+            data["best"].clear()
+        broken = run / f"{defect}.pt"
+        torch.save(data, broken)
+        with pytest.raises(ValueError):
+            train(target, device="cpu", resume=broken)
+        broken.unlink()
+        assert contents() == before
+    write_shard(cfg.evaluation.benchmarks[0].dataset, [make_image_pair(value=80)])
+    with pytest.raises(ValueError, match="configuration"):
+        train(target, device="cpu", resume=path)
     assert contents() == before
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")
-def test_cuda_amp_training(experiment):
-    """Exercise AMP, scaler persistence, and evaluation on a CUDA device."""
-    last = train(experiment, device="cuda") / "last.pt"
-    state = read_checkpoint(last)
-    assert state["scaler"]["scale"] > 0
-    assert state["updates"] > 0
-    assert state["rng"]["cuda"] is not None
-    assert evaluate(experiment, weights=last.parent / "model.pt", device="cuda").psnr == pytest.approx(state["history"][-1]["psnr"], abs=1e-5)
+@pytest.mark.parametrize("ema", [None, 0.5])
+def test_initial_weights_start_new_run(sample_config, tmp_path, ema):
+    """Start with fresh counters and export the exact validation network.
+
+    Args:
+        sample_config (Config): Small model, synthetic training originals and two local benchmarks.
+        tmp_path (Path): Temporary directory for this experiment.
+        ema (float | None): EMA decay or None to export the current network.
+    """
+    cfg = replace(sample_config, train=replace(sample_config.train, ema_decay=ema))
+    first = train(cfg, device="cpu", output=tmp_path)
+    fresh = train(cfg, device="cpu", output=tmp_path, initial_weights=first / "model.pt")
+    assert first != fresh
+    last = torch.load(fresh / "last.pt", weights_only=True)
+    assert last["progress"]["updates"] == 2
+    exported = load_model(fresh / "model.pt", CPU)
+    state = last["states"]["model"] if ema is None else {k[7:]: v for k, v in last["states"]["ema"].items() if k.startswith("module.")}
+    torch.testing.assert_close(exported.state_dict(), state, rtol=0, atol=0)
+    with pytest.raises(ValueError, match="standalone"):
+        train(cfg, device="cpu", output=tmp_path, initial_weights=first / "last.pt")
+
+
+def test_training_overfits_fixed_patch(sample_config):
+    """Check pixel L1, gradient updates, warm-up and decay against a fixed synthetic pair.
+
+    Args:
+        sample_config (Config): Small model, synthetic training originals and two local benchmarks.
+    """
+    torch.manual_seed(31)
+    trainer = Trainer(sample_config, TrainingContext(CPU))
+    loader, _, _ = build_training_data(sample_config, CPU)
+    batch = prepare_batch(next(iter(loader)), 10, CPU)
+    with torch.no_grad():
+        lr, gt, w, h = batch
+        expected = (trainer.model(lr, w, h, clamp=False) - gt).abs().mean()
+    losses = [trainer.train_batch(*batch) for _ in range(13)]
+    torch.testing.assert_close(losses[0], expected)
+    assert losses[-1] < losses[0] and trainer.progress.updates == 13
+    assert trainer.optimizer.param_groups[0]["lr"] == sample_config.optimizer.warmup_lr
+    trainer.scheduler.step()
+    assert trainer.optimizer.param_groups[0]["lr"] == sample_config.optimizer.lr * sample_config.optimizer.gamma
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires CUDA")
+def test_cuda_amp_training(sample_config, tmp_path):
+    """Validate fused Adam, scaler and EMA under overflow, then score a CUDA export.
+
+    Args:
+        sample_config (Config): Small model, synthetic training originals and two local benchmarks.
+        tmp_path (Path): Temporary directory for this experiment.
+    """
+    device = torch.device("cuda")
+    trainer = Trainer(sample_config, TrainingContext(device))
+    loader, _, _ = build_training_data(sample_config, device)
+    batch = prepare_batch(next(iter(loader)), 10, device)
+    for factor in (float("inf"), 1.0, float("inf")):
+        with next(trainer.model.parameters()).register_hook(lambda grad, factor=factor: grad * factor):
+            trainer.train_batch(*batch)
+    assert trainer.progress.step == 3
+    assert trainer.progress.updates == trainer.ema.n_averaged.item() == 1
+    run = train(sample_config, device="cuda", output=tmp_path)
+    state = torch.load(run / "last.pt", weights_only=True)
+    assert state["states"]["scaler"]["scale"] > 0 and state["rank_rng"][0]["cuda"] is not None
+    assert evaluate(sample_config, weights=run / "model.pt", device="cuda")["mean"]["psnr"] == pytest.approx(state["rows"][-1]["psnr"], abs=1e-5)
+
+
+def _distributed_worker(rank, cfg, root, device):
+    """Run the same resume boundary on both Gloo processes with a local rendezvous.
+
+    Args:
+        rank (int): Global process index.
+        cfg (Config): One-epoch recipe shared by both workers.
+        root (Path): Shared rendezvous and run directory.
+        device (str): Device type used by both distributed processes.
+    """
+    torch.set_num_threads(1)
+    if device == "cuda":
+        torch.cuda.set_device(rank)
+    dist.init_process_group("gloo", init_method=(root / "store").as_uri(), rank=rank, world_size=2)
+    try:
+        run = train(cfg, device=device, output=root)
+        train(replace(cfg, train=replace(cfg.train, epochs=2)), device=device, resume=run / "last.pt")
+    finally:
+        dist.destroy_process_group()
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(torch.cuda.device_count() < 2, reason="Requires two GPUs"))])
+@pytest.mark.skipif(not dist.is_gloo_available(), reason="Requires Gloo")
+def test_distributed_training_restores_both_ranks(sample_config, tmp_path, device):
+    """Exercise distributed training and the empty validation partition on rank one.
+
+    Args:
+        sample_config (Config): Small model, synthetic training originals and two local benchmarks.
+        tmp_path (Path): Temporary directory for this experiment.
+        device (str): Device type used by both distributed processes.
+    """
+    torch.multiprocessing.spawn(_distributed_worker, args=(sample_config, tmp_path, device), nprocs=2)
+    (run,) = (tmp_path / sample_config.name).iterdir()
+    state = torch.load(run / "last.pt", map_location="cpu", weights_only=True)
+    assert len(state["rank_rng"]) == state["settings"]["world_size"] == 2
+    assert state["progress"]["updates"] == 4
+    with (run / "metrics.csv").open() as f:
+        assert [(int(r["A/num_images"]), int(r["B/num_images"])) for r in csv.DictReader(f)] == [(1, 2), (1, 2)]
+    tolerance = 1e-5 if device == "cuda" else 1e-7
+    assert evaluate(sample_config, run / "model.pt", device)["mean"]["psnr"] == pytest.approx(state["progress"]["psnr"], abs=tolerance)
 
 
 def _assert_identical(actual, expected):
-    """Compare nested tensors with zero tolerance and metadata by value."""
-    if isinstance(expected, dict):
+    """Compare every nested value, including RNG metadata, strings and tensor storage.
+
+    Args:
+        actual (object): Restored state after resuming from the first epoch.
+        expected (object): Reference state after uninterrupted training.
+    """
+    assert type(actual) is type(expected)
+    if isinstance(expected, torch.Tensor):
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    elif isinstance(expected, dict):
         assert actual.keys() == expected.keys()
-        for key in expected:
-            _assert_identical(actual[key], expected[key])
-    elif isinstance(expected, torch.Tensor):
-        torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+        for key, value in expected.items():
+            _assert_identical(actual[key], value)
+    elif isinstance(expected, (list, tuple)):
+        for a, b in zip(actual, expected, strict=True):
+            _assert_identical(a, b)
     else:
         assert actual == expected
 
 
-def test_best_requires_two_strict_records(experiment, monkeypatch):
-    """A higher individual maximum or a tie must not replace the best file."""
-    from arbsr.engine.evaluator import Scores
-
-    scores = iter([Scores(20, 0.6), Scores(21, 0.5), Scores(21, 0.7), Scores(20, 0.8)])
-    monkeypatch.setattr("arbsr.engine.trainer.score_model", lambda *args: next(scores))
-    first = train(experiment, device="cpu")
-    best = (first / "best.pt").read_bytes()
-    config = replace(experiment, training=replace(experiment.training, epochs=4))
-    run = train(config, device="cpu", resume=first / "last.pt")
-    assert (run / "best.pt").read_bytes() == best
-    state = read_checkpoint(run / "last.pt")
-    assert (state["best_psnr"], state["best_ssim"]) == (21, 0.8)
+def test_cli_import_does_not_load_torch():
+    """Basic help and downloads should work without the training stack."""
+    subprocess.run([sys.executable, "-c", "import sys, arbsr.cli; assert 'torch' not in sys.modules and 'datasets' not in sys.modules"], check=True)
 
 
-def test_initial_weights_start_new_run(experiment):
-    """Keep the model weights while resetting progress for fine-tuning."""
-    first = train(experiment, device="cpu")
-    fresh = train(experiment, device="cpu", initial_weights=first / "model.pt")
-    assert first != fresh
-    assert read_checkpoint(fresh / "last.pt")["updates"] == 2
-    with pytest.raises(ValueError, match="training"):
-        train(experiment, device="cpu", resume=first / "model.pt")
+def test_cli_runs_training_evaluation_and_prediction(tmp_path, sample_config, capsys):
+    """Exercise YAML configuration, selected benchmarks and independent horizontal and vertical factors.
+
+    Args:
+        tmp_path (Path): Temporary directory for this experiment.
+        sample_config (Config): Small model, synthetic training originals and two local benchmarks.
+        capsys (pytest.CaptureFixture): Captured CLI output and diagnostics.
+    """
+    recipe = tmp_path / "config.yaml"
+    recipe.write_text(yaml.safe_dump(asdict(sample_config)))
+    main(["train", "--config", str(recipe), "--device", "cpu", "--output", str(tmp_path)])
+    run = Path(capsys.readouterr().out.strip().splitlines()[-1])
+    dest = tmp_path / "eval"
+    arguments = ["--weights", str(run / "model.pt"), "--device", "cpu", "--width", "2.5", "--height", "3"]
+    main(["evaluate", "--config", str(recipe), "--datasets", "B", "--output", str(dest), *arguments])
+    scores = json.loads(capsys.readouterr().out)
+    assert list(scores["datasets"]) == ["B"] and scores["datasets"]["B"]["num_images"] == 2
+    assert scores["mean"]["psnr"] == scores["datasets"]["B"]["psnr"]
+    assert cv2.imread(str(dest / "B" / "a.png")).shape == (60, 80, 3)
+    inputs = tmp_path / "input"
+    inputs.mkdir()
+    for i in range(2):
+        assert cv2.imwrite(str(inputs / f"{i}.png"), np.full((13, 18, 3), 128, np.uint8))
+    output = tmp_path / "output"
+    main(["predict", "--input", str(inputs), "--output", str(output), "--batch-size", "2", *arguments])
+    assert cv2.imread(str(output / "0.png")).shape == (39, 45, 3)
+    assert sorted(p.name for p in output.iterdir()) == ["0.png", "1.png"]
 
 
-def test_training_rejects_split_overlap(experiment):
-    """Catch a renamed exact copy of a validation target in training."""
-    duplicate = Path(experiment.data.train) / "renamed.png"
-    duplicate.write_bytes((Path(experiment.data.gt) / "0.png").read_bytes())
-    with pytest.raises(ValueError, match="also occurs"):
-        train(experiment, device="cpu")
-    assert not Path(experiment.output).exists()
+@pytest.mark.parametrize("w,h", [(1.55, 1.55), (2.5, 3), (3, 1.6)])
+def test_tiling_and_mixed_batches(tmp_path, sample_config, w, h):
+    """Cover odd sizes, fractional grid alignment, mixed dimensions and overlapping paths.
 
-
-def test_bad_optimizer_rejected_before_logging(experiment, tmp_path):
-    """Reject damaged Adam moments even when tensor shapes of the model are valid."""
-    state = read_checkpoint(train(experiment, device="cpu") / "last.pt")
-    state["optimizer"]["state"][0]["exp_avg"] = torch.zeros(1)
-    bad = tmp_path / "broken.pt"
-    save_checkpoint(bad, state)
-    new = replace(experiment, training=replace(experiment.training, epochs=2), output=str(tmp_path / "new"))
-    with pytest.raises(ValueError, match="Adam moments"):
-        train(new, device="cpu", resume=bad)
-    assert not Path(new.output).exists()
-
-
-def test_training_overfits_fixed_patch(experiment):
-    """Confirm the optimizer can reduce L1 on one fixed batch."""
-    from arbsr.engine.trainer import Trainer
-
-    torch.manual_seed(43)
-    options = replace(experiment.training, scales=(2.0,), learning_rate=0.001)
-    trainer = Trainer(replace(experiment, training=options), torch.device("cpu"), None, None)
-    gt = torch.full((2, 3, 16, 16), 0.6)
-    first = trainer.train_batch(gt)
-    for _ in range(12):
-        last = trainer.train_batch(gt)
-    assert last < first
-    assert trainer.updates == 13
-
-
-def test_predictor_folder_and_array(experiment, tmp_path):
-    """Use one model for folder, file and array inference without modifying inputs."""
-    run = train(experiment, device="cpu")
-    predictor = Predictor(run / "model.pt", "cpu", width=2, height=3)
-    source = Path(experiment.data.lr)
-    destination = tmp_path / "upscaled"
-    predictor.predict(source, destination)
-    assert sorted(path.name for path in destination.iterdir()) == ["0.png", "1.png"]
-    result = predictor(cv2.imread(str(source / "0.png")))
-    assert result.shape == (27, 18, 3)
-    np.testing.assert_array_equal(result, cv2.imread(str(destination / "0.png")))
+    Args:
+        tmp_path (Path): Temporary directory for this experiment.
+        sample_config (Config): Small model, synthetic training originals and two local benchmarks.
+        w (float): Horizontal scale factor.
+        h (float): Vertical scale factor.
+    """
+    path = tmp_path / "model.pt"
+    model = initialize_model(sample_config.model, None)
+    save_weights(path, model)
+    single = Predictor(path, "cpu", width=w, height=h, batch_size=3)
+    inputs = tmp_path / "lr"
+    inputs.mkdir()
+    rng = np.random.default_rng(31)
+    for i, shape in enumerate([(17, 19), (17, 19), (20, 16)]):
+        image = rng.integers(0, 256, (*shape, 3), dtype=np.uint8)
+        assert cv2.imwrite(str(inputs / f"{i}.png"), image)
+    single.predict(inputs, tmp_path / "sr")
+    for p in inputs.iterdir():
+        np.testing.assert_allclose(cv2.imread(str(tmp_path / "sr" / p.name)), single(p), atol=1, rtol=0)
+    image = cv2.imread(str(inputs / "0.png"))
+    tiled = Predictor(path, "cpu", width=w, height=h, tile_size=6, tile_overlap=24)
+    np.testing.assert_array_equal(tiled(image), single(image))
+    tiled = Predictor(path, "cpu", width=w, height=h, tile_size=6, tile_overlap=0)
+    assert tiled(image).shape == (round(17 * h), round(19 * w), 3)
     with pytest.raises(ValueError, match="overwrite"):
-        predictor.predict(source, source)
+        single.predict(inputs, inputs)
     with pytest.raises(ValueError, match="overwrite"):
-        evaluate(experiment, weights=run / "model.pt", output=source)
+        single.predict(inputs / "0.png", path)
+
+
+def test_validation_and_selected_weights(sample_config, tmp_path, monkeypatch):
+    """Keep independent PSNR/LPIPS records and select the minimum LPIPS.
+
+    Args:
+        sample_config (Config): Small model, synthetic training originals and two local benchmarks.
+        tmp_path (Path): Temporary directory for this experiment.
+        monkeypatch (pytest.MonkeyPatch): Scope patches and restore the original behavior after the test.
+    """
+    cfg = replace(sample_config, train=replace(sample_config.train, epochs=2), evaluation=replace(sample_config.evaluation, selection_metric="lpips"))
+    values = iter([(23, 0.94, 0.3), (20, 0.98, 0.2)])
+
+    def scores(*args, **kwargs):
+        """Decouple metric order from the two training steps."""
+        psnr, ssim, lpips = next(values)
+        return {"datasets": {}, "mean": {"psnr": psnr, "ssim": ssim, "lpips": lpips}}
+
+    monkeypatch.setattr("arbsr.engine.trainer.load_lpips_model", lambda device: None)
+    monkeypatch.setattr("arbsr.engine.trainer.evaluate_batches", scores)
+    run = train(cfg, device="cpu", output=tmp_path)
+    assert (run / "best.pt").read_bytes() == (run / "best_lpips.pt").read_bytes()
+    state = torch.load(run / "last.pt", weights_only=True)
+    assert state["progress"]["best_psnr"] == 23 and state["progress"]["best_lpips"] == 0.2
+    assert not torch.equal(state["best"]["psnr"]["parameters"]["head.0.weight"], state["best"]["lpips"]["parameters"]["head.0.weight"])
