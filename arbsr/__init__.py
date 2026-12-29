@@ -11,4 +11,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-__all__: list[str] = []
+from importlib import import_module
+from typing import Any
+
+from .config import Config, load_config
+
+__all__ = ["Config", "load_config", "ArbSRRCAN", "arbsr_rcan", "evaluate", "predict", "train"]
+
+
+def __getattr__(name: str) -> Any:
+    """Load only the requested PyTorch components."""
+    modules = {"ArbSRRCAN": "model", "arbsr_rcan": "model", "evaluate": "evaluation", "predict": "evaluation", "train": "trainer"}
+    if name not in modules:
+        raise AttributeError(name)
+    return getattr(import_module(f".{modules[name]}", __name__), name)

@@ -57,7 +57,7 @@ def save_image(path: Path, tensor: torch.Tensor) -> None:
 
 
 def rgb_to_ycbcr_torch(tensor: torch.Tensor, only_use_y_channel: bool) -> torch.Tensor:
-    """Implementation of rgb2ycbcr function in Matlab under PyTorch
+    """Implementation of rgb2ycbcr function in Matlab under PyTorch.
 
     References from：`https://en.wikipedia.org/wiki/YCbCr#ITU-R_BT.601_conversion`
 
@@ -129,7 +129,7 @@ def random_crop(image: np.ndarray, image_size: list[int]) -> np.ndarray:
 
 
 def random_rotate(image, angles: list, center: tuple[int, int] | None = None, scale_factor: float = 1.0) -> np.ndarray:
-    """Rotate an image by a random angle
+    """Rotate an image by a random angle.
 
     Args:
         image (np.ndarray): Image read with OpenCV
@@ -155,7 +155,7 @@ def random_rotate(image, angles: list, center: tuple[int, int] | None = None, sc
 
 
 def random_horizontally_flip(image: np.ndarray, p: float = 0.5) -> np.ndarray:
-    """Flip the image upside down randomly
+    """Flip an image horizontally at random.
 
     Args:
         image (np.ndarray): Image read with OpenCV
@@ -174,7 +174,7 @@ def random_horizontally_flip(image: np.ndarray, p: float = 0.5) -> np.ndarray:
 
 
 def random_vertically_flip(image: np.ndarray, p: float = 0.5) -> np.ndarray:
-    """Flip an image horizontally randomly
+    """Flip an image vertically at random.
 
     Args:
         image (np.ndarray): Image read with OpenCV
