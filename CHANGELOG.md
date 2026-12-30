@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Require Python 3.13.x and PyTorch 2.16.0 or later.
 - Read pinned DIV2K training originals and four full-image benchmarks directly from Hugging Face Parquet snapshots.
 - Train with RCAN initialization, integer warm-up and 60 scale pairs. Evaluate equal and unequal factors using aligned bicubic pairs.
 - Add mixed-size folder batches, fractional tiling, multi-process training, EMA selection, LPIPS and recoverable epoch records.

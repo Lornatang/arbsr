@@ -1,6 +1,6 @@
 # Running experiments
 
-Use Python 3.12 or 3.13 and the [locked environment](../CONTRIBUTING.md). Run the commands from the repository root.
+Use the [locked Python 3.13 environment](../CONTRIBUTING.md). Run the commands from the repository root.
 Use `.[data]` for PSNR and SSIM evaluation and `.[train]` for training or LPIPS. Prediction needs only the base package.
 
 ## Inputs

@@ -9,7 +9,7 @@ schedule in [Wang et al.][paper].
 
 ## Quick start
 
-Use Python 3.13 (recommended) or 3.12.
+Use Python 3.13.x and PyTorch 2.16.0 or later.
 Download ArbRCAN once and use it for both uniform and unequal scaling.
 
 ```bash
