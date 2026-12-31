@@ -26,7 +26,7 @@ from arbsr.models.networks import ArbRCAN
         ((10, 12), (2.0, 2.0), (20, 24)),
     ],
 )
-def test_model_scales_and_gradients(shape, scales, expected):
+def test_model_scales_and_gradients(shape: tuple[int, int], scales: tuple[float, ...], expected: tuple[int, int]) -> None:
     """Scale width and height independently with finite gradients.
 
     Args:
@@ -45,7 +45,7 @@ def test_model_scales_and_gradients(shape, scales, expected):
     assert all(p.grad.isfinite().all() for p in model.parameters())
 
 
-def test_arbrcan_uses_reciprocal_height_first():
+def test_arbrcan_uses_reciprocal_height_first() -> None:
     """Preserve the original checkpoint's scale convention and RGB affine transforms."""
     model = ArbRCAN(channels=8, reduce_channels=2, num_rcab=1, num_rg=1).eval()
     seen = []
@@ -59,7 +59,7 @@ def test_arbrcan_uses_reciprocal_height_first():
 
 
 @pytest.mark.parametrize("scale", [0, -1, float("nan"), float("inf"), 0.001])
-def test_invalid_scale_rejected(scale):
+def test_invalid_scale_rejected(scale: float) -> None:
     """Reject nonpositive, nonfinite and empty output dimensions before upsampling.
 
     Args:

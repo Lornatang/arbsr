@@ -87,7 +87,7 @@ For SqueezeNet LPIPS on uncropped RGB images, install `.[train]` and add `--lpip
 The evaluator crops `ceil(width)` columns on each side and `ceil(height)` rows at the top and bottom
 before scoring luminance.
 
-- Equal 2×, 3× and 4× factors use stored bicubic pairs and floating-point predictions.
+- Equal 2×, 3×, 4× and 8× factors use stored bicubic pairs and floating-point predictions.
 - Other factors and `--paper` use regenerated pairs and 8-bit predictions. Regeneration starts from the
   stored 2× reference images, whose cropped borders can differ from the originals in the paper.
 

@@ -29,40 +29,6 @@ BACKBONE_URL = "https://raw.githubusercontent.com/SYSU-SAIL/ArbSR/e4f3000d839274
 BACKBONE_SHA256 = "a9a7a8eea1dec8095188bea299a4dc590974d7dbc2fce89bfad5a1dc9b843c18"
 
 
-@contextmanager
-def stage_output_file(path: Path) -> Iterator[Path]:
-    """Replace a destination only after its temporary sibling is closed successfully.
-
-    Args:
-        path (Path): Destination path for the completed file.
-
-    Yields:
-        Path: Sibling temporary file, published atomically when the context exits successfully.
-    """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False) as file:
-        temporary = Path(file.name)
-    try:
-        yield temporary
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
-def verify_weights(payload: bytes, *, backbone: bool = False) -> None:
-    """Authenticate the exact bytes before loading either pinned PyTorch archive.
-
-    Args:
-        payload (bytes): Exact bytes to verify before deserialization.
-        backbone (bool, optional): Select the pinned RCAN initializer digest instead of the ArbRCAN digest.
-
-    Raises:
-        ValueError: If the payload does not match the pinned SHA-256 digest.
-    """
-    if hashlib.sha256(payload).hexdigest() != (BACKBONE_SHA256 if backbone else SHA256):
-        raise ValueError(f"SHA-256 mismatch for {(BACKBONE if backbone else WEIGHTS).name}")
-
-
 def download_weights(model: str) -> Path:
     """Cache a verified inference model or the initialization used for training.
 
@@ -89,3 +55,37 @@ def download_weights(model: str) -> Path:
     with stage_output_file(target) as temporary:
         temporary.write_bytes(payload)
     return target
+
+
+@contextmanager
+def stage_output_file(path: Path) -> Iterator[Path]:
+    """Replace a destination only after its temporary sibling is closed successfully.
+
+    Args:
+        path (Path): Destination path for the completed file.
+
+    Yields:
+        Path: Sibling temporary file, published atomically when the context exits successfully.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False) as file:
+        temporary = Path(file.name)
+    try:
+        yield temporary
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def verify_weights(payload: bytes, *, backbone: bool = False) -> None:
+    """Authenticate the exact bytes before loading either pinned PyTorch archive.
+
+    Args:
+        payload (bytes): Exact bytes to verify before deserialization.
+        backbone (bool): Select the pinned RCAN initializer digest instead of the ArbRCAN digest.
+
+    Raises:
+        ValueError: If the payload does not match the pinned SHA-256 digest.
+    """
+    if hashlib.sha256(payload).hexdigest() != (BACKBONE_SHA256 if backbone else SHA256):
+        raise ValueError(f"SHA-256 mismatch for {(BACKBONE if backbone else WEIGHTS).name}")

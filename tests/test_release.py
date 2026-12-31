@@ -28,14 +28,14 @@ from arbsr.utils.files import RELEASE_URL, download_weights
 pytestmark = pytest.mark.skipif(os.getenv("ARBSR_RELEASE_TESTS") != "1", reason="Set ARBSR_RELEASE_TESTS=1 to fetch pretrained weights")
 
 
-def test_release_manifest_matches_package():
+def test_release_manifest_matches_package() -> None:
     """Check that manual downloads and the installed CLI use identical checksums."""
     with urlopen(f"{RELEASE_URL}/SHA256SUMS", timeout=30) as response:
         assert response.read() == files("arbsr").joinpath("SHA256SUMS").read_bytes()
 
 
 @pytest.mark.parametrize("width, height, name", [(4, 4, "sr_119082.png"), (2.5, 3, "sr_119082_w2.5_h3.png")])
-def test_arbrcan_examples(width, height, name):
+def test_arbrcan_examples(width: float, height: float, name: str) -> None:
     """Reproduce each README output with pretrained weights on CPU.
 
     Args:
@@ -49,7 +49,7 @@ def test_arbrcan_examples(width, height, name):
     np.testing.assert_allclose(actual, expected, atol=1, rtol=0)
 
 
-def test_arbrcan_matches_upstream():
+def test_arbrcan_matches_upstream() -> None:
     """Compare probes from SYSU-SAIL e4f3000 with PyTorch 1.1 grid alignment."""
     model = load_model(download_weights("arbrcan"), torch.device("cpu"))
     assert len(model.state_dict()) == 1970
@@ -62,7 +62,7 @@ def test_arbrcan_matches_upstream():
     assert abs(y.mean().item() - 0.45371759) < 1e-6
 
 
-def test_backbone_initialization():
+def test_backbone_initialization() -> None:
     """Load the shared layers of RCAN x4 and keep the arbitrary-scale head trainable."""
     path = download_weights("rcan-x4")
     assert path.is_file()
@@ -84,7 +84,7 @@ def test_backbone_initialization():
     ],
     ids=["x2", "x3", "x4", "fractional", "asymmetric"],
 )
-def test_benchmarks(width, height, expected):
+def test_benchmarks(width: float, height: float, expected: list[tuple[float, float]]) -> None:
     """Check counts and rounded README scores against the pinned Hub snapshots.
 
     Args:

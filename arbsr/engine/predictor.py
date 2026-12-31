@@ -52,17 +52,17 @@ class Predictor:
         batch_size: int = 1,
         tile_size: int | None = None,
         tile_overlap: int | None = None,
-    ):
+    ) -> None:
         """Load the network once for files, folders and OpenCV arrays.
 
         Args:
-            weights: Published weights or a standalone trained model.
-            device: CPU, CUDA or automatic selection.
-            width: Horizontal scale factor.
-            height: Vertical factor, defaulting to the horizontal factor.
-            batch_size: Maximum number of folder images per batch.
-            tile_size: Size of each tile's central LR region.
-            tile_overlap: Context on each side in LR pixels.
+            weights (str | Path): Published weights or a standalone trained model.
+            device (str): CPU, CUDA or automatic selection.
+            width (float): Horizontal scale factor.
+            height (float | None): Vertical factor, defaulting to the horizontal factor.
+            batch_size (int): Maximum number of folder images per batch.
+            tile_size (int | None): Size of each tile's central LR region.
+            tile_overlap (int | None): Context on each side in LR pixels.
         """
         self.width, self.height = width, height if height is not None else width
         validate_scale(self.width, self.height)
@@ -88,26 +88,14 @@ class Predictor:
         if self.device.type == "cuda":
             nn.utils.convert_conv2d_weight_memory_format(self.model, torch.channels_last)
 
-    @torch.inference_mode()
-    def _predict_batch(self, images: list[torch.Tensor], origin: tuple[int, int] = (0, 0)) -> list[np.ndarray]:
-        """Run matching shapes together, keeping pixel coordinates in FP32 under autocast.
-
-        Args:
-            images (list[torch.Tensor]): Equal-size CHW RGB inputs in [0, 1].
-            origin (tuple[int, int], optional): Left and top coordinates of the input tile in the full LR image.
-        """
-        batch = torch.stack(images).to(self.device)
-        if self.device.type == "cuda":
-            batch = batch.contiguous(memory_format=torch.channels_last)
-        with torch.autocast(self.device.type, enabled=self.device.type == "cuda"):
-            output = self.model(batch, self.width, self.height, origin=origin)
-        return [tensor_to_bgr(image.float()) for image in output]
-
     def __call__(self, image: np.ndarray | Path) -> np.ndarray:
         """Upscale a uint8 BGR image, stitching tiles on the global HR grid.
 
         Args:
             image (np.ndarray | Path): One 8-bit HWC BGR image or a path to decode.
+
+        Returns:
+            np.ndarray: Upscaled BGR image on the requested output grid.
         """
         tensor = bgr_to_tensor(image)
         h, w = tensor.shape[-2:]
@@ -158,7 +146,7 @@ class Predictor:
                 save_image(Path(output, path.name), self(path))
             return
 
-        for batch in batched(paths, self.batch_size):
+        for batch in batched(paths, self.batch_size, strict=False):
             groups: dict[torch.Size, list[tuple[Path, torch.Tensor]]] = {}
             for path in batch:
                 tensor = bgr_to_tensor(path)
@@ -167,3 +155,21 @@ class Predictor:
                 outputs = self._predict_batch([tensor for _, tensor in group])
                 for (path, _), result in zip(group, outputs, strict=True):
                     save_image(Path(output, path.name), result)
+
+    @torch.inference_mode()
+    def _predict_batch(self, images: list[torch.Tensor], origin: tuple[int, int] = (0, 0)) -> list[np.ndarray]:
+        """Run matching shapes together, keeping pixel coordinates in FP32 under autocast.
+
+        Args:
+            images (list[torch.Tensor]): Equal-size CHW RGB inputs in [0, 1].
+            origin (tuple[int, int]): Left and top coordinates of the input tile in the full LR image.
+
+        Returns:
+            list[np.ndarray]: Upscaled BGR images in input order.
+        """
+        batch = torch.stack(images).to(self.device)
+        if self.device.type == "cuda":
+            batch = batch.contiguous(memory_format=torch.channels_last)
+        with torch.autocast(self.device.type, enabled=self.device.type == "cuda"):
+            output = self.model(batch, self.width, self.height, origin=origin)
+        return [tensor_to_bgr(image.float()) for image in output]

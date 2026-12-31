@@ -12,14 +12,15 @@
 # limitations under the License.
 # ==============================================================================
 from dataclasses import asdict, replace
+from pathlib import Path
 
 import pytest
 import yaml
 
-from arbsr.config import BenchmarkSource, ModelConfig, load_config
+from arbsr.config import BenchmarkSource, Config, ModelConfig, load_config
 
 
-def test_recipe_defaults():
+def test_recipe_defaults() -> None:
     """Pin the training protocol and Hub snapshots."""
     cfg = load_config()
     assert (cfg.data.train.dataset, cfg.data.hr_prefix, cfg.data.expected_count) == ("ChangyuLiu/DIV2K", "DIV2K_train_HR/", 800)
@@ -27,10 +28,12 @@ def test_recipe_defaults():
     assert (cfg.optimizer.warmup_lr, cfg.optimizer.lr, cfg.optimizer.milestones) == (5e-5, 1e-4, (30, 60, 90, 120))
     assert [s.name for s in cfg.evaluation.benchmarks] == ["Set5", "Set14", "BSD100", "Urban100"]
     assert all(len(s.revision) == 40 for s in (cfg.data.train, *cfg.evaluation.benchmarks))
+    assert not replace(cfg.evaluation, width=8, height=8).generate_pairs
+    assert replace(cfg.evaluation, width=8, height=8, paper=True).generate_pairs
     assert cfg.model.architecture == ModelConfig().architecture and cfg.name == "arbrcan"
 
 
-def test_recipe_round_trip(tmp_path, sample_config):
+def test_recipe_round_trip(tmp_path: Path, sample_config: Config) -> None:
     """Read all YAML sections, rejecting stale fields and unknown keys.
 
     Args:
@@ -69,7 +72,7 @@ def test_recipe_round_trip(tmp_path, sample_config):
         ("evaluation", "benchmarks", (BenchmarkSource("x/A"), BenchmarkSource("a"))),
     ],
 )
-def test_invalid_recipe(section, field, value):
+def test_invalid_recipe(section: str, field: str, value: object) -> None:
     """Reject invalid values before loading weights or data.
 
     Args:
@@ -81,7 +84,7 @@ def test_invalid_recipe(section, field, value):
         replace(getattr(load_config(), section), **{field: value})
 
 
-def test_resume_settings(sample_config):
+def test_resume_settings(sample_config: Config) -> None:
     """Allow only operational changes and a new epoch target.
 
     Args:
@@ -89,7 +92,10 @@ def test_resume_settings(sample_config):
     """
     cfg = sample_config
     other = replace(
-        cfg, train=replace(cfg.train, epochs=3, log_interval=4), data=replace(cfg.data, workers=1), model=replace(cfg.model, initial_weights="x.pt")
+        cfg,
+        train=replace(cfg.train, epochs=3, log_interval=4),
+        data=replace(cfg.data, workers=1),
+        model=replace(cfg.model, initial_weights="x.pt"),
     )
     assert cfg.build_resume_settings() == other.build_resume_settings()
     assert cfg.build_resume_settings() != replace(cfg, evaluation=replace(cfg.evaluation, width=3)).build_resume_settings()

@@ -12,6 +12,7 @@
 # limitations under the License.
 # ==============================================================================
 import os
+from collections.abc import Iterator
 from pathlib import Path
 
 import cv2
@@ -25,15 +26,19 @@ from arbsr.config import BenchmarkSource, Config, DataConfig, DatasetSource, Eva
 
 
 @pytest.fixture(scope="session", autouse=True)
-def single_thread():
-    """Keep small CPU regressions deterministic and inexpensive."""
+def single_thread() -> Iterator[None]:
+    """Keep small CPU regressions deterministic and inexpensive.
+
+    Yields:
+        None: Control to the test session with one CPU thread.
+    """
     previous = torch.get_num_threads()
     torch.set_num_threads(int(os.getenv("OMP_NUM_THREADS", "1")) if os.getenv("ARBSR_RELEASE_TESTS") == "1" else 1)
     yield
     torch.set_num_threads(previous)
 
 
-def encode_image(image):
+def encode_image(image: np.ndarray) -> dict:
     """Encode an image as a Hugging Face image cell.
 
     Args:
@@ -51,7 +56,7 @@ def write_shard(root: Path, rows: list[dict], file: str = "test-00000-of-00001.p
     Args:
         root (Path): Snapshot root directory.
         rows (list[dict]): Records to serialize in order.
-        file (str, optional): Shard filename. Defaults to a single test shard.
+        file (str): Shard filename. Defaults to a single test shard.
 
     Returns:
         Path: Path to the written shard.
@@ -62,13 +67,13 @@ def write_shard(root: Path, rows: list[dict], file: str = "test-00000-of-00001.p
     return path
 
 
-def make_image_pair(name="a.png", scale=2, value=127):
+def make_image_pair(name: str = "a.png", scale: int = 2, value: int = 127) -> dict:
     """Build a constant-color benchmark pair at the requested scale.
 
     Args:
-        name (str, optional): Filename stored with the pair. Defaults to a.png.
-        scale (int, optional): Ratio of target to input dimensions. Defaults to 2.
-        value (int, optional): Intensity shared by all channels. Defaults to 127.
+        name (str): Filename stored with the pair. Defaults to a.png.
+        scale (int): Ratio of target to input dimensions. Defaults to 2.
+        value (int): Intensity shared by all channels. Defaults to 127.
 
     Returns:
         dict: Benchmark row with embedded low-resolution and ground truth images.
@@ -83,7 +88,7 @@ def make_image_pair(name="a.png", scale=2, value=127):
 
 
 @pytest.fixture
-def sample_config(tmp_path):
+def sample_config(tmp_path: Path) -> Config:
     """Create a small training recipe with two synthetic benchmarks.
 
     Args:

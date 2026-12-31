@@ -25,22 +25,15 @@ class ArbRCAN(nn.Module):
         architecture (dict[str, int]): Network dimensions required to reconstruct an exported model.
     """
 
-    def __init__(
-        self,
-        channels: int = 64,
-        num_rcab: int = 20,
-        num_rg: int = 10,
-        reduce_channels: int = 16,
-        num_experts: int = 4,
-    ) -> None:
+    def __init__(self, channels: int = 64, num_rcab: int = 20, num_rg: int = 10, reduce_channels: int = 16, num_experts: int = 4) -> None:
         """Register layers in the order and namespaces of the published weights.
 
         Args:
-            channels (int, optional): Width of the LR feature maps.
-            num_rcab (int, optional): Residual channel attention blocks per group.
-            num_rg (int, optional): Number of residual groups and feature adaptation blocks.
-            reduce_channels (int, optional): Channel reduction ratio in each attention block.
-            num_experts (int, optional): Number of learned projection pairs mixed per output position.
+            channels (int): Width of the LR feature maps.
+            num_rcab (int): Residual channel attention blocks per group.
+            num_rg (int): Number of residual groups and feature adaptation blocks.
+            reduce_channels (int): Channel reduction ratio in each attention block.
+            num_experts (int): Number of learned projection pairs mixed per output position.
         """
         super().__init__()
         self.architecture = dict(channels=channels, num_rcab=num_rcab, num_rg=num_rg, reduce_channels=reduce_channels, num_experts=num_experts)
@@ -63,16 +56,22 @@ class ArbRCAN(nn.Module):
         self.tail = nn.Sequential(nn.Identity(), nn.Conv2d(channels, 3, 3, padding=1))
 
     def forward(
-        self, x: torch.Tensor, w_scale: float, h_scale: float | None = None, *, origin: tuple[int, int] = (0, 0), clamp: bool = True
+        self,
+        x: torch.Tensor,
+        w_scale: float,
+        h_scale: float | None = None,
+        *,
+        origin: tuple[int, int] = (0, 0),
+        clamp: bool = True,
     ) -> torch.Tensor:
         """Return NCHW images. Omit h_scale for isotropic scaling or disable clipping for pixel loss.
 
         Args:
             x (torch.Tensor): NCHW RGB batch in [0, 1] with both spatial dimensions at least two.
             w_scale (float): Horizontal magnification factor.
-            h_scale (float | None, optional): Vertical factor. Defaults to the horizontal factor.
-            origin (tuple[int, int], optional): Left and top coordinates of the input tile in the full LR image.
-            clamp (bool, optional): Clip to [0, 1] for inference. Disable for the pixel loss.
+            h_scale (float | None): Vertical factor. Defaults to the horizontal factor.
+            origin (tuple[int, int]): Left and top coordinates of the input tile in the full LR image.
+            clamp (bool): Clip to [0, 1] for inference. Disable for the pixel loss.
 
         Returns:
             torch.Tensor: NCHW RGB predictions with each scaled spatial dimension rounded to the nearest integer.
@@ -95,58 +94,9 @@ class ArbRCAN(nn.Module):
         out = skip
         for i, adapt in enumerate(self.sa_adapt):
             out = adapt(self.body[i](out), routing)
-        out = self.sa_upsample(self.body[-1](out) + skip, w_scale, h_scale, origin)
+        out = self.sa_upsample(self.body[-1](out) + skip, w_scale, h_scale, origin=origin)
         result = self.add_mean(self.tail(out)) / 255.0
         return result.clamp_(0, 1) if clamp else result
-
-
-# Adapted from https://github.com/SYSU-SAIL/ArbSR/blob/master/model/arbrcan.py
-def _grid_sample(x: torch.Tensor, offset: torch.Tensor, rows: torch.Tensor, cols: torch.Tensor) -> torch.Tensor:
-    """Sample LR features at offset HR pixel centers using align_corners coordinates.
-
-    Args:
-        x (torch.Tensor): NCHW features from the preceding layer.
-        offset (torch.Tensor): Horizontal and vertical offsets at each HR position.
-        rows (torch.Tensor): LR row coordinates of the output pixel centers.
-        cols (torch.Tensor): LR column coordinates of the output pixel centers.
-
-    Returns:
-        torch.Tensor: NCHW features interpolated on the HR grid.
-    """
-    b, _, h, w = x.size()
-    row_grid, col_grid = torch.meshgrid(rows, cols, indexing="ij")
-    grid = torch.stack((col_grid, row_grid), dim=-1) - 0.5
-
-    # Convert LR pixel centers to the normalized coordinates used by grid_sample.
-    grid[:, :, 0] = grid[:, :, 0] * 2 / (w - 1) - 1
-    grid[:, :, 1] = grid[:, :, 1] * 2 / (h - 1) - 1
-    grid = grid.permute(2, 0, 1).unsqueeze(0)
-    grid = grid.expand([b, -1, -1, -1])
-
-    offset_0 = torch.unsqueeze(offset[:, 0, :, :] * 2 / (w - 1), dim=1)
-    offset_1 = torch.unsqueeze(offset[:, 1, :, :] * 2 / (h - 1), dim=1)
-    grid = grid + torch.cat((offset_0, offset_1), 1)
-    grid = grid.permute(0, 2, 3, 1)
-
-    return F.grid_sample(x, grid, padding_mode="zeros", align_corners=True)
-
-
-def _experts(count: int, outputs: int, inputs: int, kernel: int) -> nn.Parameter:
-    """Initialize each expert independently to preserve per-filter fan-in.
-
-    Args:
-        count (int): Number of kernels in the expert bank.
-        outputs (int): Output channels per expert.
-        inputs (int): Input channels per expert.
-        kernel (int): Side length of each square convolution kernel.
-
-    Returns:
-        nn.Parameter: Independently initialized filters stacked along the expert axis.
-    """
-    weights = torch.empty(count, outputs, inputs, kernel, kernel)
-    for weight in weights:
-        nn.init.kaiming_uniform_(weight, math.sqrt(5))
-    return nn.Parameter(weights)
 
 
 class _ScaleAwareConv(nn.Module):
@@ -160,7 +110,7 @@ class _ScaleAwareConv(nn.Module):
         """
         super().__init__()
         self.routing = nn.Sequential(nn.Linear(2, 64), nn.ReLU(True), nn.Linear(64, 4), nn.Softmax(1))
-        self.weight_pool = _experts(4, channels, channels, 3)
+        self.weight_pool = _experts(4, channels, channels, kernel=3)
 
     def forward(self, x: torch.Tensor, scales: torch.Tensor) -> torch.Tensor:
         """Route using the two conditioning values in checkpoint order.
@@ -224,29 +174,20 @@ class _ScaleAwareFeatureAdaptation(nn.Module):
 class _ScaleAwareUpsampling(nn.Module):
     """Predict spatially varying offsets and projection filters."""
 
-    def __init__(
-        self,
-        channels: int,
-        num_experts: int = 4,
-    ) -> None:
+    def __init__(self, channels: int, num_experts: int = 4) -> None:
         """Build offset prediction and the two banks of low-rank projection filters.
 
         Args:
             channels (int): Width of the LR feature maps.
-            num_experts (int, optional): Number of learned projection pairs mixed per output position.
+            num_experts (int): Number of learned projection pairs mixed per output position.
         """
         super().__init__()
         self.num_experts = num_experts
 
-        self.weight_compress = _experts(num_experts, channels // 8, channels, 1)
-        self.weight_expand = _experts(num_experts, channels, channels // 8, 1)
+        self.weight_compress = _experts(num_experts, channels // 8, channels, kernel=1)
+        self.weight_expand = _experts(num_experts, channels, channels // 8, kernel=1)
 
-        self.body = nn.Sequential(
-            nn.Conv2d(4, 64, 1),
-            nn.ReLU(True),
-            nn.Conv2d(64, 64, 1),
-            nn.ReLU(True),
-        )
+        self.body = nn.Sequential(nn.Conv2d(4, 64, 1), nn.ReLU(True), nn.Conv2d(64, 64, 1), nn.ReLU(True))
 
         self.offset = nn.Conv2d(64, 2, 1)
 
@@ -290,7 +231,7 @@ class _ScaleAwareUpsampling(nn.Module):
         coords = torch.stack((ones / w_scale, ones / h_scale, dy[:, None].expand_as(ones), dx.expand_as(ones)))
         embedding = self.body(coords.unsqueeze(0))
         routing = self.routing(embedding).view(self.num_experts, -1).T
-        feature_grid = _grid_sample(x, self.offset(embedding), rows, cols)
+        feature_grid = _grid_sample(x, self.offset(embedding), rows, cols=cols)
         feature = feature_grid.flatten(2).transpose(1, 2).unsqueeze(-1)
 
         # Materializing two 64x8 filters per output pixel takes 4 GiB per megapixel.
@@ -395,6 +336,55 @@ class _ResidualGroup(nn.Module):
             torch.Tensor: Group output with the input shape and channel count.
         """
         return self.body(x) + x
+
+
+def _experts(count: int, outputs: int, inputs: int, kernel: int) -> nn.Parameter:
+    """Initialize each expert independently to preserve per-filter fan-in.
+
+    Args:
+        count (int): Number of kernels in the expert bank.
+        outputs (int): Output channels per expert.
+        inputs (int): Input channels per expert.
+        kernel (int): Side length of each square convolution kernel.
+
+    Returns:
+        nn.Parameter: Independently initialized filters stacked along the expert axis.
+    """
+    weights = torch.empty(count, outputs, inputs, kernel, kernel)
+    for weight in weights:
+        nn.init.kaiming_uniform_(weight, math.sqrt(5))
+    return nn.Parameter(weights)
+
+
+# Adapted from https://github.com/SYSU-SAIL/ArbSR/blob/master/model/arbrcan.py
+def _grid_sample(x: torch.Tensor, offset: torch.Tensor, rows: torch.Tensor, cols: torch.Tensor) -> torch.Tensor:
+    """Sample LR features at offset HR pixel centers using align_corners coordinates.
+
+    Args:
+        x (torch.Tensor): NCHW features from the preceding layer.
+        offset (torch.Tensor): Horizontal and vertical offsets at each HR position.
+        rows (torch.Tensor): LR row coordinates of the output pixel centers.
+        cols (torch.Tensor): LR column coordinates of the output pixel centers.
+
+    Returns:
+        torch.Tensor: NCHW features interpolated on the HR grid.
+    """
+    b, _, h, w = x.size()
+    row_grid, col_grid = torch.meshgrid(rows, cols, indexing="ij")
+    grid = torch.stack((col_grid, row_grid), dim=-1) - 0.5
+
+    # Convert LR pixel centers to the normalized coordinates used by grid_sample.
+    grid[:, :, 0] = grid[:, :, 0] * 2 / (w - 1) - 1
+    grid[:, :, 1] = grid[:, :, 1] * 2 / (h - 1) - 1
+    grid = grid.permute(2, 0, 1).unsqueeze(0)
+    grid = grid.expand([b, -1, -1, -1])
+
+    offset_0 = torch.unsqueeze(offset[:, 0, :, :] * 2 / (w - 1), dim=1)
+    offset_1 = torch.unsqueeze(offset[:, 1, :, :] * 2 / (h - 1), dim=1)
+    grid = grid + torch.cat((offset_0, offset_1), 1)
+    grid = grid.permute(0, 2, 3, 1)
+
+    return F.grid_sample(x, grid, padding_mode="zeros", align_corners=True)
 
 
 # Parts adapted from SYSU-SAIL/ArbSR under the following terms.
